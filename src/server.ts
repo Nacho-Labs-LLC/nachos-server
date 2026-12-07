@@ -125,6 +125,15 @@ export function createServer(options: ServerOptions): http.Server {
       sendJson(res, entry ? 200 : 404, entry ? { entry } : { error: 'not found' });
       return;
     }
+    // Query values are not URL path segments: '.' and '..' stay exact aliases
+    // through WHATWG clients, proxies and this server's URL parser.
+    if (method === 'GET' && url.pathname === '/v2/aliases') {
+      if (url.searchParams.size !== 1 || !url.searchParams.has('key')) throw new InputError('exactly one key required');
+      const entry = await store.get(identity, text(url.searchParams.get('key'), 'key', true));
+      sendJson(res, entry ? 200 : 404, entry ? { entry } : { error: 'not found' });
+      return;
+    }
+    // Retain the existing path route for clients using ordinary encoded aliases.
     const aliasMatch = /^\/v2\/aliases\/([^/]+)$/.exec(url.pathname);
     if (aliasMatch && method === 'GET') {
       const entry = await store.get(identity, text(decodeURIComponent(aliasMatch[1]), 'key', true));

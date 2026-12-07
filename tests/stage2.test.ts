@@ -44,6 +44,9 @@ test('stage2: actual installed provider hooks and compiled MCP stdio over real H
     }
     assert.equal((await fetch(base+'/v2/entries',{method:'POST',headers:{Authorization:`Bearer ${tokens[0]}`,'Idempotency-Key':'fixture-not-supported'},body:JSON.stringify(input('must-not-write'))})).status,400);
     assert.equal((await owner.query('SELECT count(*)::int AS n FROM entries WHERE owner_id=$1',[principals[0]])).rows[0].n,0);
+    for (const query of ['', '?key=', '?key=.&key=..', '?key=.&extra=ignored', '?other=.']) {
+      assert.equal((await fetch(base+'/v2/aliases'+query,{headers:{Authorization:`Bearer ${tokens[0]}`}})).status,400);
+    }
     const require = createRequire(join(mcp!,'package.json'));
     const { Client } = await import(require.resolve('@modelcontextprotocol/sdk/client/index.js'));
     const { StdioClientTransport } = await import(require.resolve('@modelcontextprotocol/sdk/client/stdio.js'));
@@ -65,7 +68,7 @@ test('stage2: actual installed provider hooks and compiled MCP stdio over real H
           const timer=setInterval(()=>res.write('x'),100);
           res.once('close',()=>clearInterval(timer));return;
         }
-        if(mode==='readback-loss' && path.startsWith('/v2/aliases/')) {mode='normal';res.destroy();return;}
+        if(mode==='readback-loss' && path.startsWith('/v2/aliases?')) {mode='normal';res.destroy();return;}
         if(path==='/trap') {trapHits++;res.end('{}');return;}
         if(mode==='oversize' && path==='/v2/stats') {res.end(JSON.stringify({padding:'x'.repeat(32*1024*1024)}));return;}
         const response=await fetch(base+path,{method:req.method!,headers:{Authorization:req.headers.authorization ?? ''},...(chunks.length?{body:Buffer.concat(chunks)}:{})});
@@ -102,6 +105,47 @@ test('stage2: actual installed provider hooks and compiled MCP stdio over real H
       }
       try {
         const a=await make(0), b=await make(1), c=await make(2);
+        // Exact aliases must survive URL normalization and repeated reconciliation.
+        // Compare SQL text, not JS Date milliseconds (which lose PG precision).
+        const aliasIds = new Map<string,string>();
+        for (const exactKey of ['ordinary-control','a/b?c#d%','MiXeD','mixed','.','..','%2e','%2E%2e','a+b c']) {
+          const item = input(exactKey, 'EXACT-ALIAS-'+exactKey);
+          const written = (await a.call('put', item)).entry;
+          assert.equal(written.key, exactKey);
+          assert.equal((await a.call('get',{id:written.id})).entry.body,item.body);
+          assert.equal((await a.call('alias',{key:exactKey})).entry?.id,written.id,`${adapter} exact alias ${exactKey}`);
+          assert.equal((await b.call('alias',{key:exactKey})).error,'http_404','query alias is owner-scoped');
+          if (exactKey==='ordinary-control') {
+            const legacy=await fetch(base+'/v2/aliases/'+encodeURIComponent(exactKey),{headers:{Authorization:`Bearer ${tokens[0]}`}});
+            assert.equal(legacy.status,200);assert.equal((await legacy.json() as any).entry.id,written.id);
+          }
+          aliasIds.set(exactKey,written.id);
+          const before = (await owner.query('SELECT updated_at::text AS exact FROM entries WHERE id=$1',[written.id])).rows;
+          for (let replay=0;replay<2;replay++) {
+            const result=await a.call('multi_put',{items:[item],start:0});
+            assert.deepEqual(result,{atomic:false,complete:true,next:1,outcomes:[{index:0,outcome:'canonical_match',id:written.id}]});
+            assert.deepEqual((await owner.query('SELECT updated_at::text AS exact FROM entries WHERE id=$1',[written.id])).rows,before,'canonical match must not rewrite exact SQL timestamp');
+          }
+          if (exactKey==='.' || exactKey==='..') {
+            // Lost committed response must converge, including a second explicit resume.
+            assert.equal((await a.call('remove',{id:written.id})).ok,true);
+            mode='drop';
+            const unknown=await a.call('multi_put',{items:[item]});
+            assert.equal(unknown.complete,false);assert.equal(unknown.next,0);
+            assert.equal(unknown.outcomes[0].outcome,'unknown');
+            const canonical=(await a.call('alias',{key:exactKey})).entry;
+            assert.equal(canonical.key,exactKey);assert.notEqual(canonical.id,written.id);
+            const saved=(await owner.query('SELECT updated_at::text AS exact FROM entries WHERE id=$1',[canonical.id])).rows;
+            for(let replay=0;replay<2;replay++) {
+              const resumed=await a.call('multi_put',{items:[item],start:unknown.next});
+              assert.equal(resumed.complete,true);assert.equal(resumed.next,1);
+              assert.deepEqual(resumed.outcomes,[{index:0,outcome:'canonical_match',id:canonical.id}]);
+              assert.deepEqual((await owner.query('SELECT updated_at::text AS exact FROM entries WHERE id=$1',[canonical.id])).rows,saved,'unknown resume must not rewrite');
+            }
+          }
+          console.log(`STAGE2 exact alias ${adapter} ${JSON.stringify(exactKey)}: roundtrip/repeated no-rewrite resume PASS`);
+        }
+        assert.notEqual(aliasIds.get('MiXeD'),aliasIds.get('mixed'));
         const key=`same-alias-${adapter}`;
         const entry=(await a.call('put',input(key))).entry;
         const peer=(await b.call('put',input(key,'PEER-PRIVATE-SENTINEL'))).entry;
