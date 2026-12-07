@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --import tsx/esm tests/*.test.ts"
+    "test": "node --test --test-force-exit --test-timeout=60000 --import tsx/esm tests/*.test.ts"
   },
   "dependencies": {
     "@nacho-labs/nachos-embeddings": "^0.7.0",
