@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/*secret*
+node_modules
+.git
+.git/**
+dist
+tests
+coverage
+*.log
+*.tsbuildinfo
+.cache
+backups

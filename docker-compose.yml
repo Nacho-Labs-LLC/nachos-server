@@ -64,7 +64,7 @@ services:
       # recreates; only a fresh volume or image/model-version bump re-downloads.
       - model-cache:/root/.cache/nachos-embeddings
     ports:
-      - "${NACHOS_SERVER_HOST_PORT:-8420}:8420"
+      - "127.0.0.1:${NACHOS_SERVER_HOST_PORT:-8420}:8420"
 
   backup:
     image: postgres:16-alpine

@@ -1,45 +1,64 @@
 import { Embedder, type EmbeddingProvider } from '@nacho-labs/nachos-embeddings';
 
-/**
- * Embedding layer for nachos-server. Local Transformers.js by default (Decision 1
- * in the design doc: "configurable, default local"); pass a custom
- * `EmbeddingProvider` (e.g. BedrockProvider from
- * @nacho-labs/nachos-embeddings/bedrock) for a remote model instead.
- *
- * One Embedder instance is shared process-wide — init() downloads/loads the
- * model once, not per request.
- *
- * Memoizes the IN-FLIGHT PROMISE, not the resolved instance. Memoizing the
- * instance itself (assigned before `await init()` resolves) is a real race:
- * a second concurrent call sees the variable already truthy and returns an
- * object whose init() hasn't finished, so its first embed() throws "Embedder
- * not initialized." Caught live against the production docker-compose stack
- * (Dec 2026) when a slow first request (cold model load) overlapped a retry.
- */
-let sharedProviderPromise: Promise<EmbeddingProvider> | undefined;
+export class EmbeddingBusyError extends Error {}
 
-export async function getEmbedder(provider?: EmbeddingProvider): Promise<EmbeddingProvider> {
-  if (!sharedProviderPromise) {
-    sharedProviderPromise = (async () => {
-      const p = provider ?? new Embedder();
-      await p.init();
-      return p;
-    })();
+/** Single-flight initialization; a rejected attempt is evicted, not cached forever.
+ * A short failure cooldown prevents readiness probes from spinning model loads. */
+export function createEmbedderLoader(factory: () => EmbeddingProvider, retryMs = 1000) {
+  let pending: Promise<EmbeddingProvider> | undefined;
+  let retryAt = 0;
+  let failure: unknown;
+  return () => {
+    if (!pending) {
+      if (Date.now() < retryAt) return Promise.reject(failure);
+      pending = Promise.resolve().then(async () => {
+        const provider = factory();
+        await provider.init();
+        return provider;
+      }).catch((err: unknown) => {
+        pending = undefined;
+        retryAt = Date.now() + retryMs;
+        failure = err;
+        throw err;
+      });
+    }
+    return pending;
+  };
+}
+
+/** One inference at a time, at most eight waiting jobs; no unbounded promise queue. */
+export class EmbeddingGate {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  constructor(private readonly concurrency = 1, private readonly capacity = 8) {}
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    if (this.active >= this.concurrency) {
+      if (this.waiting.length >= this.capacity) throw new EmbeddingBusyError('embedding queue full');
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    } else {
+      this.active++;
+    }
+    try { return await work(); }
+    finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    }
   }
-  return sharedProviderPromise;
 }
 
+let load: ReturnType<typeof createEmbedderLoader> | undefined;
+const gate = new EmbeddingGate();
+// Preserve the existing optional provider seam: the first caller selects the
+// process-wide provider; subsequent callers share it, including initialization.
+export function getEmbedder(provider?: EmbeddingProvider): Promise<EmbeddingProvider> {
+  load ??= createEmbedderLoader(() => provider ?? new Embedder());
+  return load();
+}
 export async function embedDocument(text: string): Promise<number[]> {
-  const embedder = await getEmbedder();
-  return embedder.embed(text, { type: 'document' });
+  return gate.run(async () => (await getEmbedder()).embed(text, { type: 'document' }));
 }
-
 export async function embedQuery(text: string): Promise<number[]> {
-  const embedder = await getEmbedder();
-  return embedder.embed(text, { type: 'query' });
+  return gate.run(async () => (await getEmbedder()).embed(text, { type: 'query' }));
 }
-
-/** pgvector wants `[0.1,0.2,...]` literal syntax, not a JS array passed as a param type pg doesn't know. */
-export function toPgVectorLiteral(vec: number[]): string {
-  return `[${vec.join(',')}]`;
-}
+export function toPgVectorLiteral(vec: number[]): string { return `[${vec.join(',')}]`; }

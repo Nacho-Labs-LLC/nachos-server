@@ -1,156 +1,132 @@
 import http from 'node:http';
 import type pg from 'pg';
-import { NachosStore, type PutInput, type VisibilityTier } from './store.js';
+import { NachosStore } from './store.js';
 import { extractBearerToken, resolveIdentity } from './auth.js';
 import { RateLimiter } from './rateLimit.js';
+import { EmbeddingBusyError, getEmbedder } from './embeddings.js';
+import { InputError, integer, LIMITS, object, putInput, text, visibility } from './validation.js';
 
-export interface ServerOptions {
-  pool: pg.Pool;
-  rateLimiter?: RateLimiter;
-}
+export interface ServerOptions { pool: pg.Pool; rateLimiter?: RateLimiter; }
 
-function readBody(req: http.IncomingMessage): Promise<string> {
+function readBody(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    let bytes = 0;
+    let oversized = false;
+    req.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (oversized) return;
+      if (bytes > LIMITS.requestBytes) {
+        oversized = true;
+        chunks.length = 0;
+        req.pause();
+        reject(new InputError('request too large', 413));
+      } else chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (oversized) return;
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(new InputError('malformed JSON')); }
+    });
+    req.on('aborted', () => reject(new InputError('request aborted')));
     req.on('error', reject);
   });
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+  // Close rejected requests: never keep an unread/oversized upload on a live socket.
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload),
+    ...(status >= 400 ? { Connection: 'close' } : {}) });
   res.end(payload);
 }
 
-/**
- * Component 3: the thin HTTP transport in front of NachosStore. Auth and rate
- * limiting happen here, BEFORE the store is ever touched — but the store's own
- * RLS is the real security boundary (see store.ts/db.ts), this layer just
- * decides which identity gets attached to the request and rejects abuse.
- */
+/** Auth identity binding is trusted code. RLS is defense against missing row
+ * filters, NOT incorrect identities or compromised application DB credentials. */
 export function createServer(options: ServerOptions): http.Server {
-  const { pool } = options;
-  const store = new NachosStore(pool);
+  const store = new NachosStore(options.pool);
   const rateLimiter = options.rateLimiter ?? new RateLimiter();
-
-  return http.createServer((req, res) => {
-    void handleRequest(req, res, { pool, store, rateLimiter }).catch((err) => {
-      // Never leak internals in the error body; log server-side only.
-      console.error('[nachos-server] unhandled error:', err);
-      if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
+  const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, (req, res) => {
+    void handleRequest(req, res).catch((err: unknown) => {
+      if (res.headersSent || res.destroyed) return;
+      if (err instanceof InputError) sendJson(res, err.status, { error: err.message });
+      else if (err instanceof EmbeddingBusyError) {
+        res.setHeader('Retry-After', '1');
+        sendJson(res, 503, { error: 'embedding queue full' });
+      } else if (err instanceof URIError) sendJson(res, 400, { error: 'malformed path encoding' });
+      else {
+        console.error('[nachos-server] unhandled error:', err);
+        sendJson(res, 500, { error: 'internal error' });
+      }
     });
   });
-}
+  return server;
 
-interface HandlerContext {
-  pool: pg.Pool;
-  store: NachosStore;
-  rateLimiter: RateLimiter;
-}
-
-async function handleRequest(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  ctx: HandlerContext,
-): Promise<void> {
-  const url = new URL(req.url ?? '/', 'http://localhost');
-  const method = req.method ?? 'GET';
-
-  if (url.pathname === '/v1/healthz') {
-    sendJson(res, 200, { status: 'ok' });
-    return;
-  }
-
-  const token = extractBearerToken(req.headers.authorization);
-  if (!token) {
-    sendJson(res, 401, { error: 'missing bearer token' });
-    return;
-  }
-  const identity = await resolveIdentity(ctx.pool, token);
-  if (!identity) {
-    sendJson(res, 401, { error: 'invalid bearer token' });
-    return;
-  }
-
-  if (!ctx.rateLimiter.tryConsume(identity.principalId)) {
-    sendJson(res, 429, { error: 'rate limit exceeded' });
-    return;
-  }
-
-  // /v1/entries/:key (and /v1/entries/:key/promote)
-  const entryMatch = /^\/v1\/entries\/([^/]+)(?:\/(promote))?$/.exec(url.pathname);
-
-  try {
+  async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const method = req.method ?? 'GET';
+    // Byte cap applies before DB/auth work when length is known; streaming cap
+    // below covers chunked and dishonest uploads. No forwarded-IP trust is used.
+    if (Number(req.headers['content-length'] ?? 0) > LIMITS.requestBytes) throw new InputError('request too large', 413);
+    if (method === 'GET' && url.pathname === '/v1/healthz') {
+      sendJson(res, 200, { status: 'ok' });
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/v1/readyz') {
+      try {
+        await options.pool.query('SELECT 1');
+        await getEmbedder();
+        sendJson(res, 200, { status: 'ready' });
+      } catch {
+        sendJson(res, 503, { status: 'not ready' });
+      }
+      return;
+    }
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) { sendJson(res, 401, { error: 'missing bearer token' }); return; }
+    const identity = await resolveIdentity(options.pool, token);
+    if (!identity) { sendJson(res, 401, { error: 'invalid bearer token' }); return; }
+    if (!rateLimiter.tryConsume(identity.principalId)) { sendJson(res, 429, { error: 'rate limit exceeded' }); return; }
+    const entryMatch = /^\/v1\/entries\/([^/]+)(?:\/(promote))?$/.exec(url.pathname);
+    const key = entryMatch ? text(decodeURIComponent(entryMatch[1]), 'key', true) : undefined;
     if (method === 'POST' && url.pathname === '/v1/entries') {
-      const body = JSON.parse(await readBody(req)) as PutInput;
-      if (!body.key || !body.title || typeof body.body !== 'string') {
-        sendJson(res, 400, { error: 'key, title, and body are required' });
-        return;
-      }
-      await ctx.store.put(identity, body);
+      await store.put(identity, putInput(await readBody(req)));
       sendJson(res, 200, { ok: true });
       return;
     }
-
     if (method === 'GET' && url.pathname === '/v1/entries') {
-      const entries = await ctx.store.list(identity);
-      sendJson(res, 200, { entries });
+      const includeBody = url.searchParams.get('includeBody');
+      if (includeBody !== null && includeBody !== 'true' && includeBody !== 'false') throw new InputError('includeBody must be true or false');
+      const page = await store.listPage(identity, {
+        limit: integer(url.searchParams.get('limit'), LIMITS.page, 25),
+        ...(url.searchParams.has('after') ? { after: text(url.searchParams.get('after'), 'key', true) } : {}),
+        includeBody: includeBody === 'true',
+      });
+      sendJson(res, 200, page);
       return;
     }
-
     if (method === 'GET' && url.pathname === '/v1/search') {
-      const q = url.searchParams.get('q');
-      if (!q) {
-        sendJson(res, 400, { error: 'q query parameter is required' });
-        return;
-      }
-      const limit = Number(url.searchParams.get('limit') ?? '10');
-      const results = await ctx.store.search(identity, q, Number.isFinite(limit) ? limit : 10);
-      sendJson(res, 200, { results });
+      const q = text(url.searchParams.get('q'), 'query', true);
+      const limit = integer(url.searchParams.get('limit'), LIMITS.search, 10);
+      sendJson(res, 200, { results: await store.search(identity, q, limit) });
       return;
     }
-
-    if (entryMatch && entryMatch[2] === 'promote' && method === 'POST') {
-      const key = decodeURIComponent(entryMatch[1]);
-      const body = JSON.parse(await readBody(req)) as { visibility?: VisibilityTier };
-      if (body.visibility !== 'team' && body.visibility !== 'common' && body.visibility !== 'private') {
-        sendJson(res, 400, { error: 'visibility must be private, team, or common' });
-        return;
-      }
-      await ctx.store.promote(identity, key, body.visibility);
+    if (key && entryMatch?.[2] === 'promote' && method === 'POST') {
+      const body = object(await readBody(req), ['visibility']);
+      await store.promote(identity, key, visibility(body.visibility));
       sendJson(res, 200, { ok: true });
       return;
     }
-
-    if (entryMatch && !entryMatch[2] && method === 'GET') {
-      const key = decodeURIComponent(entryMatch[1]);
-      const entry = await ctx.store.get(identity, key);
-      if (!entry) {
-        sendJson(res, 404, { error: 'not found' });
-        return;
-      }
-      sendJson(res, 200, { entry });
+    if (key && !entryMatch?.[2] && method === 'GET') {
+      const entry = await store.get(identity, key);
+      sendJson(res, entry ? 200 : 404, entry ? { entry } : { error: 'not found' });
       return;
     }
-
-    if (entryMatch && !entryMatch[2] && method === 'DELETE') {
-      const key = decodeURIComponent(entryMatch[1]);
-      const removed = await ctx.store.remove(identity, key);
+    if (key && !entryMatch?.[2] && method === 'DELETE') {
+      const removed = await store.remove(identity, key);
       sendJson(res, removed ? 200 : 404, { ok: removed });
       return;
     }
-
     sendJson(res, 404, { error: 'no such route' });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    // promote()'s own-team check and similar store-level validation errors land
-    // here as 400s; anything else bubbles to the outer handler as a 500.
-    if (message.includes('cannot promote') || message.includes('not found or not visible')) {
-      sendJson(res, 400, { error: message });
-      return;
-    }
-    throw err;
   }
 }
