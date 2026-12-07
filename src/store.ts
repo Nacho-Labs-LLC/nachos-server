@@ -118,8 +118,10 @@ export class NachosStore {
       const current = await client.query('SELECT visibility,key FROM entries WHERE id=$1 AND owner_id=$2 FOR UPDATE',[id,identity.principalId]);
       if (current.rowCount !== 1) throw new InputError('entry not found or not owned',404);
       const fromTier = current.rows[0].visibility as VisibilityTier;
-      if (toTier === 'team' && !identity.teamId) throw new InputError('cannot promote to team visibility: caller has no team');
+      // An authorized replay preserves custody, including the original stored team.
+      // Current membership is a prerequisite only for a real transition to team.
       if (fromTier === toTier) return;
+      if (toTier === 'team' && !identity.teamId) throw new InputError('cannot promote to team visibility: caller has no team');
       const updated = await client.query('UPDATE entries SET visibility=$1,team_id=$2,updated_at=now() WHERE id=$3 AND owner_id=$4 RETURNING id',[toTier,toTier === 'team' ? identity.teamId : null,id,identity.principalId]);
       if (updated.rowCount !== 1) throw new Error('visibility update did not affect exactly one row');
       await client.query('INSERT INTO visibility_audit_log(entry_id,entry_key,actor_id,from_tier,to_tier) VALUES($1,$2,$3,$4,$5)',[id,current.rows[0].key,identity.principalId,fromTier,toTier]);
