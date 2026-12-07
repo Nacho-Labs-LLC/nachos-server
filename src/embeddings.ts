@@ -8,14 +8,25 @@ import { Embedder, type EmbeddingProvider } from '@nacho-labs/nachos-embeddings'
  *
  * One Embedder instance is shared process-wide — init() downloads/loads the
  * model once, not per request.
+ *
+ * Memoizes the IN-FLIGHT PROMISE, not the resolved instance. Memoizing the
+ * instance itself (assigned before `await init()` resolves) is a real race:
+ * a second concurrent call sees the variable already truthy and returns an
+ * object whose init() hasn't finished, so its first embed() throws "Embedder
+ * not initialized." Caught live against the production docker-compose stack
+ * (Dec 2026) when a slow first request (cold model load) overlapped a retry.
  */
-let sharedProvider: EmbeddingProvider | undefined;
+let sharedProviderPromise: Promise<EmbeddingProvider> | undefined;
 
 export async function getEmbedder(provider?: EmbeddingProvider): Promise<EmbeddingProvider> {
-  if (sharedProvider) return sharedProvider;
-  sharedProvider = provider ?? new Embedder();
-  await sharedProvider.init();
-  return sharedProvider;
+  if (!sharedProviderPromise) {
+    sharedProviderPromise = (async () => {
+      const p = provider ?? new Embedder();
+      await p.init();
+      return p;
+    })();
+  }
+  return sharedProviderPromise;
 }
 
 export async function embedDocument(text: string): Promise<number[]> {

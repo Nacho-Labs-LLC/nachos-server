@@ -60,7 +60,58 @@ correctness is the entire security model for the company-brain use case.
 
 - `teams`/`principals` are not RLS'd themselves (small, admin-managed tables in v1 —
   acceptable for now, revisit if the principal roster grows).
-- No pytest/CI wiring yet — `tests/proof_rls.sh` is a manual proof script, not
-  (yet) wired into a test runner. Needed before Component 2 lands on top of this.
-- Role creation (`nachos_app`) is currently manual/inline in test setup, not yet
-  scripted as part of schema bootstrap for a real deployment.
+- No pytest/CI wiring yet for the RLS proof — `tests/proof_rls.sh` is a manual
+  assertion-based script (exits non-zero on mismatch), not yet wired into a
+  test runner. The TS test suite (`npm test`) covers Components 2-4.
+- Role creation (`nachos_app`) in the production stack runs automatically via
+  `deploy/init/002_create_app_role.sh` on first container init only — schema
+  changes after first deploy need a real migration tool (not yet built; v1 is
+  a single `schema/001_init.sql`).
+
+## Component 5: Docker Compose deployment
+
+`docker-compose.yml` — Postgres+pgvector, pgbouncer (transaction-pooled, since
+many connecting gateways means many short-lived connections), nachos-server
+(built from `Dockerfile`), and a backup sidecar (`pg_dump` on an interval,
+retention via `find -mtime`). `src/admin.ts` is the admin CLI for
+principal/token management (Decision 4: deliberately manual for v1).
+
+```bash
+cp .env.example .env   # fill in real secrets, never commit .env
+docker compose up --detach
+# first-ever boot: schema + nachos_app role auto-apply via docker-entrypoint-initdb.d
+docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/<db>" \
+  nachos-server node dist/admin.js create-team --name <team>
+docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/<db>" \
+  nachos-server node dist/admin.js create-principal --name <name> --team <team>
+```
+
+### Real bugs this surfaced (all fixed, all confirmed against the live stack — not reasoned about)
+
+1. **Init script silently skipped.** `deploy/init/002_create_app_role.sh` lacked
+   the executable bit; `docker-entrypoint.sh` silently continued past it
+   ("Permission denied" logged, but didn't fail the boot). Schema applied, the
+   `nachos_app` role never got created. Fixed with `chmod +x`; confirmed by
+   tearing the stack down to a fresh volume and re-initializing.
+2. **Wrong pgbouncer port.** `edoburu/pgbouncer`'s default internal listen port
+   is 5432 regardless of the host-side compose port mapping; `nachos-server`
+   was pointed at `pgbouncer:6432` inside the compose network, which nothing
+   was listening on. Fixed with an explicit `LISTEN_PORT=6432` env var.
+3. **Auth type mismatch.** Postgres 16 defaults to `scram-sha-256` password
+   storage; pgbouncer's auto-generated userlist defaulted to md5-hashed
+   credentials, so pgbouncer's own login to Postgres failed ("wrong password
+   type"). Fixed with `AUTH_TYPE: scram-sha-256` on the pgbouncer service.
+4. **Embedder init race (the real one, in application code, not deploy
+   config).** `src/embeddings.ts` memoized the *resolved* `Embedder` instance,
+   assigned synchronously before `await init()` resolved. A concurrent second
+   call saw the variable already truthy and called `.embed()` on a
+   not-yet-initialized instance, throwing `"Embedder not initialized."` This
+   is exactly how it was caught: a timed-out `curl` request was still running
+   server-side when a retry raced it. Fixed by memoizing the in-flight
+   **promise**, not the instance (`tests/embeddings.test.ts` is the
+   regression test — fires two concurrent cold calls, asserts both succeed).
+5. **No persistent model cache.** `nachos-embeddings` caches its local model
+   under `~/.cache/nachos-embeddings` by default; without a named volume, every
+   container recreate re-downloads ~90MB and the first request after any
+   redeploy pays real latency — measured live at 34.8s cold vs 0.2s warm after
+   the fix. Added a `model-cache` named volume mounted into the container.

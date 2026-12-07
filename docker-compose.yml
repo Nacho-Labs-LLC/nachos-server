@@ -1,0 +1,97 @@
+name: nachos-server
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_OWNER_USER:-nachos_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_OWNER_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-nachos}
+      # Read by deploy/init/002_create_app_role.sh on first container init only.
+      NACHOS_APP_USER: ${NACHOS_APP_USER:-nachos_app}
+      NACHOS_APP_PASSWORD: ${NACHOS_APP_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./schema/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./deploy/init/002_create_app_role.sh:/docker-entrypoint-initdb.d/002_create_app_role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_OWNER_USER:-nachos_owner}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not exposed on a host port by default — pgbouncer and nachos-server
+    # reach it over the compose network only. Expose deliberately if you
+    # need direct psql access from the host.
+    # NOTE: docker-entrypoint-initdb.d scripts only run on a FRESH volume.
+    # Schema changes after first init need a real migration tool (not yet
+    # built -- v1 is a single 001_init.sql, see Known gaps in README.md).
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${NACHOS_APP_USER:-nachos_app}:${NACHOS_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-nachos}
+      LISTEN_PORT: 6432
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 200
+      DEFAULT_POOL_SIZE: 20
+    ports:
+      - "127.0.0.1:${PGBOUNCER_HOST_PORT:-6432}:6432"
+
+  nachos-server:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Through pgbouncer, not directly to postgres -- many connecting
+      # gateways means many short-lived connections; transaction-mode
+      # pooling is the point.
+      DATABASE_URL: postgresql://${NACHOS_APP_USER:-nachos_app}:${NACHOS_APP_PASSWORD}@pgbouncer:6432/${POSTGRES_DB:-nachos}
+      PORT: 8420
+    volumes:
+      # nachos-embeddings caches the local model under ~/.cache/nachos-embeddings
+      # by default. Without a persistent volume, EVERY container recreate
+      # redownloads ~90MB and the first request after any redeploy/restart
+      # pays that latency (confirmed live: ~60s+ on a cold container during
+      # Component 5 verification). Named volume keeps the model warm across
+      # recreates; only a fresh volume or image/model-version bump re-downloads.
+      - model-cache:/root/.cache/nachos-embeddings
+    ports:
+      - "${NACHOS_SERVER_HOST_PORT:-8420}:8420"
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_OWNER_PASSWORD}
+    volumes:
+      - backups:/backups
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        echo "backup sidecar started — dumping every ${BACKUP_INTERVAL_SECONDS:-21600}s"
+        while true; do
+          stamp=$$(date +%Y%m%dT%H%M%S)
+          pg_dump -h postgres -U ${POSTGRES_OWNER_USER:-nachos_owner} -d ${POSTGRES_DB:-nachos} \
+            -F c -f "/backups/nachos-$${stamp}.dump" \
+            && echo "backup written: nachos-$${stamp}.dump" \
+            && find /backups -name 'nachos-*.dump' -mtime +${BACKUP_RETENTION_DAYS:-14} -delete
+          sleep ${BACKUP_INTERVAL_SECONDS:-21600}
+        done
+
+volumes:
+  postgres-data:
+  backups:
+  model-cache:
