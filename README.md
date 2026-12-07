@@ -12,7 +12,8 @@ See [integration boundary and gaps](docs/integration-contract.md) and
 Schema/RLS, TypeScript store, HTTP API, local embeddings, admin CLI and example
 Compose deployment exist. RemoteHTTPStore clients and local-memory migration do
 not. This bounded local hardening pass is not end-to-end company-brain acceptance
-or production-readiness approval. Global private-key collisions remain unresolved.
+or production-readiness approval. API v2 now uses immutable UUIDs and owner-scoped aliases; see
+[the authoritative v2 contract](docs/namespace-v2.md). v1 entry/search routes return410, never silently reinterpret keys.
 
 ## Component 1: schema + Row-Level Security
 
@@ -40,6 +41,7 @@ of throwing `invalid input syntax for type uuid: ""`.
 ```bash
 docker compose -f docker-compose.test.yml up -d
 docker exec -i nachos-server-postgres-test-1 psql -U nachos_test -d nachos_test < schema/001_init.sql
+# Apply schema/002_token_hash_unique.sql and schema/003_entry_namespace.sql next.
 # create the non-superuser nachos_app role — see tests/proof_rls.sh header comment
 bash tests/proof_rls.sh
 ```
@@ -67,7 +69,8 @@ correctness is the entire security model for the company-brain use case.
 - Role creation (`nachos_app`) in the production stack runs automatically via
   `deploy/init/002_create_app_role.sh` on first container init only — schema
   changes after first deploy are not automatic. The only bounded ordered upgrade
-  is schema/002_token_hash_unique.sql; see docs/hardening.md. No general upgrade
+  includes schema/002_token_hash_unique.sql followed by schema/003_entry_namespace.sql;
+  see docs/namespace-v2.md for replay, offline rollback and refusal rules. No general upgrade
   framework exists. Never rerun 001 on an existing database.
 
 ## Component 5: Docker Compose deployment

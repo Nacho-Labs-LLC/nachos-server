@@ -53,7 +53,7 @@ INSERT INTO entries (key, title, summary, category, body, owner_id, team_id, vis
   ('nate-private', 't', 's', 'test', 'body', '$NATE', NULL, 'private'),
   ('nate-team',    't', 's', 'test', 'body', '$NATE', '$TEAM_A', 'team'),
   ('nate-common',  't', 's', 'test', 'body', '$NATE', NULL, 'common')
-ON CONFLICT (key) DO NOTHING;
+ON CONFLICT (owner_id,key) DO NOTHING;
 "
 
 # --- visibility matrix ---

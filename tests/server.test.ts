@@ -46,17 +46,17 @@ test('Component 3: HTTP API end-to-end against a real running server + Postgres'
     fetch(`${base}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${RANDO_TOKEN}` } });
 
   // --- auth ---
-  const noAuth = await fetch(`${base}/v1/entries`);
+  const noAuth = await fetch(`${base}/v2/entries`);
   assert.equal(noAuth.status, 401, 'missing bearer token must 401');
 
-  const badAuth = await fetch(`${base}/v1/entries`, { headers: { Authorization: 'Bearer not-a-real-token' } });
+  const badAuth = await fetch(`${base}/v2/entries`, { headers: { Authorization: 'Bearer not-a-real-token' } });
   assert.equal(badAuth.status, 401, 'invalid bearer token must 401');
 
   const health = await fetch(`${base}/v1/healthz`);
   assert.equal(health.status, 200, 'healthz must not require auth');
 
   // --- CRUD + RLS through the real HTTP layer ---
-  const putRes = await asNate('/v1/entries', {
+  const putRes = await asNate('/v2/entries', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -68,34 +68,36 @@ test('Component 3: HTTP API end-to-end against a real running server + Postgres'
       visibility: 'private',
     }),
   });
-  assert.equal(putRes.status, 200, `put failed: ${await putRes.text()}`);
+  const putBody = await putRes.json() as {entry:{id:string}};
+  assert.equal(putRes.status,200);
+  const id = putBody.entry.id;
 
-  const ownerGet = await asNate('/v1/entries/http-test-entry');
+  const ownerGet = await asNate(`/v2/entries/${id}`);
   assert.equal(ownerGet.status, 200);
 
-  const randoGet = await asRando('/v1/entries/http-test-entry');
+  const randoGet = await asRando(`/v2/entries/${id}`);
   assert.equal(randoGet.status, 404, 'a different-team principal must get 404 for a private entry, not 403 or data');
 
-  const searchRes = await asNate(`/v1/search?${new URLSearchParams({ q: 'RLS end proves' })}`);
+  const searchRes = await asNate(`/v2/search?${new URLSearchParams({ q: 'RLS end proves' })}`);
   assert.equal(searchRes.status, 200);
   const searchBody = (await searchRes.json()) as { results: Array<{ key: string }> };
   assert.ok(searchBody.results.some((r) => r.key === 'http-test-entry'), 'search should find the entry');
 
   // --- promotion via HTTP, then visible to rando only after 'common' ---
-  const promoteRes = await asNate('/v1/entries/http-test-entry/promote', {
+  const promoteRes = await asNate(`/v2/entries/${id}/promote`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ visibility: 'common' }),
   });
   assert.equal(promoteRes.status, 200, `promote failed: ${await promoteRes.text()}`);
 
-  const randoGetAfterPromote = await asRando('/v1/entries/http-test-entry');
+  const randoGetAfterPromote = await asRando(`/v2/entries/${id}`);
   assert.equal(randoGetAfterPromote.status, 200, 'common-tier entry must be visible across teams');
 
   // --- rate limiting ---
   let hit429 = false;
   for (let i = 0; i < 10; i++) {
-    const r = await asRando('/v1/entries');
+    const r = await asRando('/v2/entries');
     if (r.status === 429) {
       hit429 = true;
       break;
@@ -104,7 +106,7 @@ test('Component 3: HTTP API end-to-end against a real running server + Postgres'
   assert.equal(hit429, true, 'rapid requests from one principal should eventually hit the rate limit');
 
   // cleanup
-  const delRes = await asNate('/v1/entries/http-test-entry', { method: 'DELETE' });
+  const delRes = await asNate(`/v2/entries/${id}`, { method: 'DELETE' });
   assert.equal(delRes.status, 200);
 
   server.close();

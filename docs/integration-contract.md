@@ -1,5 +1,7 @@
 # Company-brain integration boundary and unresolved gates
 
+> Historical hardening contract. **Namespace/API sections are superseded by [namespace-v2.md](namespace-v2.md)**: v1 entries/search return410; v2 UUIDs, owner aliases, ID cursors, private-only put, model metadata and offline003 migration now exist. Unchanged RLS/bounds/operational caveats still apply. No adapters or full pilot exist.
+
 Decision-ready local contract; not a remote implementation or feature-parity claim.
 Source assessment: server ad607d9, MCP f21e1a4, plugin remote main
 8c38a78b521ff5c9eeb82fcccb4c8032c7a2826a. The plugin's canonical 1605d33

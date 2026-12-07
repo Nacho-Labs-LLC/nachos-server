@@ -87,14 +87,38 @@ export function createServer(options: ServerOptions): http.Server {
     const identity = await resolveIdentity(options.pool, token);
     if (!identity) { sendJson(res, 401, { error: 'invalid bearer token' }); return; }
     if (!rateLimiter.tryConsume(identity.principalId)) { sendJson(res, 429, { error: 'rate limit exceeded' }); return; }
-    const entryMatch = /^\/v1\/entries\/([^/]+)(?:\/(promote))?$/.exec(url.pathname);
-    const key = entryMatch ? text(decodeURIComponent(entryMatch[1]), 'key', true) : undefined;
-    if (method === 'POST' && url.pathname === '/v1/entries') {
-      await store.put(identity, putInput(await readBody(req)));
-      sendJson(res, 200, { ok: true });
+    // v1 global keys are deliberately retired, never rebound to owner aliases.
+    if (/^\/v1\/(entries|search)(\/|$)/.test(url.pathname)) {
+      sendJson(res, 410, { error: 'global-key API retired; negotiate /v2/capabilities', code: 'api_version_retired' });
       return;
     }
-    if (method === 'GET' && url.pathname === '/v1/entries') {
+    if (method === 'GET' && url.pathname === '/v2/capabilities') {
+      const model = await getEmbedder();
+      sendJson(res, 200, { apiVersion: 2, entryIdentity: 'uuid', aliases: 'owner-scoped', defaultVisibility: 'private',
+        model: { id: model.getModelId?.() ?? null, dimensions: await model.getDimension() },
+        search: { ordering: '0.6*cosine+0.4*ts_rank', rank: 'cosine_similarity', threshold: false },
+        limits: LIMITS, unsupported: ['batch', 'history', 'revert', 'reconciliation', 'resources', 'stats', 'idempotency-key'] });
+      return;
+    }
+    const aliasMatch = /^\/v2\/aliases\/([^/]+)$/.exec(url.pathname);
+    if (aliasMatch && method === 'GET') {
+      const entry = await store.get(identity, text(decodeURIComponent(aliasMatch[1]), 'key', true));
+      sendJson(res, entry ? 200 : 404, entry ? { entry } : { error: 'not found' });
+      return;
+    }
+    const entryMatch = /^\/v2\/entries\/([^/]+)(?:\/(promote|alias))?$/.exec(url.pathname);
+    const key = entryMatch ? decodeURIComponent(entryMatch[1]) : undefined;
+    if (key && entryMatch?.[2] === 'alias' && method === 'PATCH') {
+      const body = object(await readBody(req), ['key']);
+      sendJson(res, 200, { entry: await store.rename(identity, key, text(body.key, 'key', true)) });
+      return;
+    }
+    if (method === 'POST' && url.pathname === '/v2/entries') {
+      const entry = await store.put(identity, putInput(await readBody(req)));
+      sendJson(res, 200, { ok: true, entry });
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/v2/entries') {
       const includeBody = url.searchParams.get('includeBody');
       if (includeBody !== null && includeBody !== 'true' && includeBody !== 'false') throw new InputError('includeBody must be true or false');
       const page = await store.listPage(identity, {
@@ -105,7 +129,7 @@ export function createServer(options: ServerOptions): http.Server {
       sendJson(res, 200, page);
       return;
     }
-    if (method === 'GET' && url.pathname === '/v1/search') {
+    if (method === 'GET' && url.pathname === '/v2/search') {
       const q = text(url.searchParams.get('q'), 'query', true);
       const limit = integer(url.searchParams.get('limit'), LIMITS.search, 10);
       sendJson(res, 200, { results: await store.search(identity, q, limit) });
@@ -113,17 +137,17 @@ export function createServer(options: ServerOptions): http.Server {
     }
     if (key && entryMatch?.[2] === 'promote' && method === 'POST') {
       const body = object(await readBody(req), ['visibility']);
-      await store.promote(identity, key, visibility(body.visibility));
+      await store.promoteById(identity, key, visibility(body.visibility));
       sendJson(res, 200, { ok: true });
       return;
     }
     if (key && !entryMatch?.[2] && method === 'GET') {
-      const entry = await store.get(identity, key);
+      const entry = await store.getById(identity, key);
       sendJson(res, entry ? 200 : 404, entry ? { entry } : { error: 'not found' });
       return;
     }
     if (key && !entryMatch?.[2] && method === 'DELETE') {
-      const removed = await store.remove(identity, key);
+      const removed = await store.removeById(identity, key);
       sendJson(res, removed ? 200 : 404, { ok: removed });
       return;
     }

@@ -64,7 +64,7 @@ test('Component 2: NachosStore end-to-end against real Postgres', async () => {
 
   // promotion: self-service, audited (Decision 3)
   await store.promote(NATE, 'ts-test-entry', 'team');
-  const adiutorView = await store.get(ADIUTOR, 'ts-test-entry');
+  const adiutorView = await store.getById(ADIUTOR, fetched!.id);
   assert.ok(adiutorView, 'same-team principal should see it after promotion to team visibility');
 
   const stillHiddenFromRando = await store.get(RANDO, 'ts-test-entry');

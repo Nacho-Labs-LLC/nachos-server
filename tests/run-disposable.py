@@ -42,6 +42,8 @@ try:
     else:
         raise RuntimeError('disposable Postgres did not become ready')
     sql((root / 'schema/001_init.sql').read_text())
+    sql((root / 'schema/002_token_hash_unique.sql').read_text())
+    sql((root / 'schema/003_entry_namespace.sql').read_text())
     sql(f"CREATE ROLE nachos_app LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS;\n"
         "GRANT CONNECT ON DATABASE test_db TO nachos_app; GRANT USAGE ON SCHEMA public TO nachos_app;\n"
         "GRANT SELECT, INSERT, UPDATE, DELETE ON entries TO nachos_app;\n"

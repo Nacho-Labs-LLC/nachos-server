@@ -1,196 +1,133 @@
 import type pg from 'pg';
 import { withIdentity, type Identity } from './db.js';
-import { embedDocument, embedQuery, toPgVectorLiteral } from './embeddings.js';
+import { embedDocument, embedQuery, getEmbedder, toPgVectorLiteral } from './embeddings.js';
 import { InputError, integer, LIMITS, putInput, text, visibility } from './validation.js';
 
 export type VisibilityTier = 'private' | 'team' | 'common';
-
 export interface Entry {
-  key: string;
-  title: string;
-  summary: string;
-  category: string;
-  body: string;
-  visibility: VisibilityTier;
-  teamId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  id: string; embeddingModel: string | null; ownerId: string; key: string; title: string; summary: string;
+  category: string; body: string; visibility: VisibilityTier; teamId: string | null;
+  createdAt: string; updatedAt: string;
 }
-
 export interface PutInput {
-  key: string;
-  title: string;
-  summary: string;
-  category: string;
-  body: string;
-  /** Only honored on first insert — see `put()`. Visibility changes go through `promote()`, which audits them (Decision 3). */
+  key: string; title: string; summary: string; category: string; body: string;
   visibility?: VisibilityTier;
 }
-
-export interface SearchResult extends Entry {
-  rank: number;
+export interface SearchResult extends Entry { rank: number | null; }
+const columns = 'id, embedding_model, owner_id, key, title, summary, category, body, visibility, team_id, created_at, updated_at';
+export function entryId(value: string): string {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) throw new InputError('invalid entry id');
+  return value;
 }
 
-/**
- * Component 2: the Postgres-backed store. Every method runs through
- * `withIdentity()` so RLS filters rows for the authenticated identity. Identity
- * assignment remains trusted application code; RLS does not secure a compromised
- * app role. Promotion also checks ownership and actual update count for audit integrity.
- */
+/** Every query runs as the authenticated principal under the original FORCE RLS policies.
+ * Aliases resolve ONLY within that principal's namespace. Shared references use IDs. */
 export class NachosStore {
   constructor(private readonly pool: pg.Pool) {}
 
-  async put(identity: Identity, input: PutInput): Promise<void> {
+  async put(identity: Identity, input: PutInput): Promise<Entry> {
     input = putInput(input);
+    if (input.visibility !== undefined && input.visibility !== 'private') throw new InputError('use explicit promotion to share');
     const vector = toPgVectorLiteral(await embedDocument(`${input.title}\n${input.summary}\n${input.body}`));
-    await withIdentity(this.pool, identity, async (client) => {
-      await client.query(
-        `INSERT INTO entries (key, title, summary, category, body, owner_id, team_id, visibility, embedding)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (key) DO UPDATE SET
-           title = EXCLUDED.title,
-           summary = EXCLUDED.summary,
-           category = EXCLUDED.category,
-           body = EXCLUDED.body,
-           embedding = EXCLUDED.embedding,
-           updated_at = now()`,
-        [
-          input.key,
-          input.title,
-          input.summary,
-          input.category,
-          input.body,
-          identity.principalId,
-          identity.teamId,
-          input.visibility ?? 'private',
-          vector,
-        ],
-      );
+    const model = (await getEmbedder()).getModelId?.() ?? null;
+    return withIdentity(this.pool, identity, async (client) => {
+      const res = await client.query(`INSERT INTO entries (key,title,summary,category,body,owner_id,visibility,embedding,embedding_model)
+        VALUES ($1,$2,$3,$4,$5,$6,'private',$7,$8)
+        ON CONFLICT (owner_id,key) DO UPDATE SET title=EXCLUDED.title, summary=EXCLUDED.summary,
+        category=EXCLUDED.category, body=EXCLUDED.body, embedding=EXCLUDED.embedding, embedding_model=EXCLUDED.embedding_model, updated_at=now()
+        RETURNING ${columns}`, [input.key,input.title,input.summary,input.category,input.body,identity.principalId,vector,model]);
+      if (res.rowCount !== 1) throw new Error('put did not affect exactly one row');
+      return rowToEntry(res.rows[0]);
     });
   }
 
   async get(identity: Identity, key: string): Promise<Entry | null> {
     text(key, 'key', true);
     return withIdentity(this.pool, identity, async (client) => {
-      const res = await client.query(
-        `SELECT key, title, summary, category, body, visibility, team_id, created_at, updated_at
-         FROM entries WHERE key = $1`,
-        [key],
-      );
+      const res = await client.query(`SELECT ${columns} FROM entries WHERE key=$1 AND owner_id=$2`, [key,identity.principalId]);
       return res.rows[0] ? rowToEntry(res.rows[0]) : null;
     });
   }
-
-  async remove(identity: Identity, key: string): Promise<boolean> {
-    text(key, 'key', true);
+  async getById(identity: Identity, id: string): Promise<Entry | null> {
+    entryId(id);
     return withIdentity(this.pool, identity, async (client) => {
-      const res = await client.query(`DELETE FROM entries WHERE key = $1 RETURNING key`, [key]);
-      return res.rowCount !== null && res.rowCount > 0;
+      const res = await client.query(`SELECT ${columns} FROM entries WHERE id=$1`, [id]);
+      return res.rows[0] ? rowToEntry(res.rows[0]) : null;
     });
   }
-
-  async list(identity: Identity): Promise<Entry[]> {
-    // Compatibility helper is now bounded. HTTP uses listPage for continuation.
-    return (await this.listPage(identity, { includeBody: true })).entries as Entry[];
+  async rename(identity: Identity, id: string, key: string): Promise<Entry> {
+    entryId(id); text(key, 'key', true);
+    try {
+      return await withIdentity(this.pool, identity, async (client) => {
+        const res = await client.query(`UPDATE entries SET key=$1,updated_at=now() WHERE id=$2 AND owner_id=$3 RETURNING ${columns}`, [key,id,identity.principalId]);
+        if (res.rowCount !== 1) throw new InputError('entry not found or not owned',404);
+        return rowToEntry(res.rows[0]);
+      });
+    } catch (error) {
+      if ((error as {code?: string; constraint?: string}).code === '23505' && (error as {constraint?: string}).constraint === 'entries_owner_key_unique') throw new InputError('alias already exists',409);
+      throw error;
+    }
   }
-
-  async listPage(identity: Identity, options: { limit?: number; after?: string; includeBody?: boolean } = {}) {
-    const limit = integer(options.limit, LIMITS.page, 25);
-    if (options.after !== undefined) text(options.after, 'key', true);
+  async remove(identity: Identity, key: string): Promise<boolean> {
+    const entry = await this.get(identity,key);
+    return entry ? this.removeById(identity,entry.id) : false;
+  }
+  async removeById(identity: Identity, id: string): Promise<boolean> {
+    entryId(id);
+    return withIdentity(this.pool, identity, async (client) => {
+      const res = await client.query('DELETE FROM entries WHERE id=$1 AND owner_id=$2 RETURNING id',[id,identity.principalId]);
+      return res.rowCount === 1;
+    });
+  }
+  async list(identity: Identity): Promise<Entry[]> {
+    return (await this.listPage(identity,{includeBody:true})).entries as Entry[];
+  }
+  async listPage(identity: Identity, options: {limit?: number; after?: string; includeBody?: boolean} = {}) {
+    const limit = integer(options.limit,LIMITS.page,25);
+    if (options.after !== undefined) entryId(options.after);
     if (options.includeBody !== undefined && typeof options.includeBody !== 'boolean') throw new InputError('invalid includeBody');
     return withIdentity(this.pool, identity, async (client) => {
-      const res = await client.query(
-        `SELECT key, title, summary, category, ${options.includeBody ? 'body' : "'' AS body"}, visibility, team_id, created_at, updated_at
-         FROM entries WHERE ($1::text IS NULL OR key > $1)
-         ORDER BY key ASC LIMIT $2`,
-        [options.after ?? null, limit + 1],
-      );
-      const rows = res.rows.slice(0, limit);
-      return {
-        entries: rows.map((row) => {
-          const entry = rowToEntry(row);
-          if (options.includeBody) return entry;
-          const { body: _body, ...metadata } = entry;
-          return metadata;
-        }),
-        nextCursor: res.rows.length > limit ? String(rows[rows.length - 1].key) : null,
-      };
+      const res = await client.query(`SELECT ${options.includeBody ? columns : columns.replace('body,', "'' AS body,")}
+        FROM entries WHERE ($1::uuid IS NULL OR id > $1::uuid) ORDER BY id LIMIT $2`,[options.after ?? null,limit+1]);
+      const rows = res.rows.slice(0,limit);
+      return { entries: rows.map(row => {
+        const entry = rowToEntry(row);
+        if (options.includeBody) return entry;
+        const {body: _body,...metadata} = entry; return metadata;
+      }), nextCursor: res.rows.length > limit ? String(rows[rows.length-1].id) : null };
     });
   }
-
-  /**
-   * Hybrid search: pgvector cosine distance (semantic) + tsvector rank (lexical),
-   * combined by a simple weighted sum. RLS filters the candidate set before
-   * ranking even runs, so a result the caller can't see never gets scored.
-   */
   async search(identity: Identity, query: string, limit = 10): Promise<SearchResult[]> {
-    text(query, 'query', true);
-    limit = integer(limit, LIMITS.search, 10);
+    text(query,'query',true); limit = integer(limit,LIMITS.search,10);
     const vector = toPgVectorLiteral(await embedQuery(query));
-    return withIdentity(this.pool, identity, async (client) => {
-      const res = await client.query(
-        `SELECT key, title, summary, category, body, visibility, team_id, created_at, updated_at,
-                (1 - (embedding <=> $1::vector)) AS semantic_score,
-                ts_rank(search_vector, plainto_tsquery('english', $2)) AS lexical_score
-         FROM entries
-         WHERE search_vector @@ plainto_tsquery('english', $2) OR embedding IS NOT NULL
-         ORDER BY (0.6 * (1 - (embedding <=> $1::vector)) + 0.4 * ts_rank(search_vector, plainto_tsquery('english', $2))) DESC, key ASC
-         LIMIT $3`,
-        [vector, query, limit],
-      );
-      return res.rows.map((row) => ({ ...rowToEntry(row), rank: Number(row.semantic_score) }));
+    return withIdentity(this.pool,identity,async client => {
+      const res = await client.query(`SELECT ${columns}, (1 - (embedding <=> $1::vector)) AS semantic_score
+        FROM entries WHERE search_vector @@ plainto_tsquery('english',$2) OR embedding IS NOT NULL
+        ORDER BY (0.6*(1-(embedding <=> $1::vector))+0.4*ts_rank(search_vector,plainto_tsquery('english',$2))) DESC NULLS LAST,id ASC LIMIT $3`,[vector,query,limit]);
+      return res.rows.map(row => ({...rowToEntry(row),rank:row.semantic_score === null ? null : Number(row.semantic_score)}));
     });
   }
-
-  /**
-   * Visibility promotion/demotion: self-service, audited, no admin gate (Decision 3).
-   * Promoting to 'team' requires the caller's OWN team (enforced here, not just
-   * trusted from input) since RLS's INSERT/UPDATE check only verifies ownership,
-   * not which team a row claims membership in.
-   */
   async promote(identity: Identity, key: string, toTier: VisibilityTier): Promise<void> {
-    text(key, 'key', true);
-    visibility(toTier);
-    await withIdentity(this.pool, identity, async (client) => {
-      // Owner predicate matters: readable team/common rows need not be writable.
-      // Lock the row before reading its old tier, so concurrent audit transitions chain.
-      const current = await client.query(`SELECT visibility FROM entries WHERE key = $1 AND owner_id = $2 FOR UPDATE`, [key, identity.principalId]);
-      if (current.rowCount !== 1) throw new InputError('entry not found or not owned', 404);
+    const entry = await this.get(identity,key);
+    if (!entry) throw new InputError('entry not found or not owned',404);
+    return this.promoteById(identity,entry.id,toTier);
+  }
+  async promoteById(identity: Identity, id: string, toTier: VisibilityTier): Promise<void> {
+    entryId(id); visibility(toTier);
+    await withIdentity(this.pool,identity,async client => {
+      const current = await client.query('SELECT visibility,key FROM entries WHERE id=$1 AND owner_id=$2 FOR UPDATE',[id,identity.principalId]);
+      if (current.rowCount !== 1) throw new InputError('entry not found or not owned',404);
       const fromTier = current.rows[0].visibility as VisibilityTier;
-
-      const teamIdForUpdate = toTier === 'team' ? identity.teamId : null;
-      if (toTier === 'team' && !identity.teamId) {
-        throw new InputError('cannot promote to team visibility: caller has no team');
-      }
-
-      // A repeated tier is an idempotent success with no UPDATE and no audit.
+      if (toTier === 'team' && !identity.teamId) throw new InputError('cannot promote to team visibility: caller has no team');
       if (fromTier === toTier) return;
-
-      const updated = await client.query(`UPDATE entries SET visibility = $1, team_id = $2, updated_at = now() WHERE key = $3 AND owner_id = $4 RETURNING key`, [
-        toTier,
-        teamIdForUpdate,
-        key,
-        identity.principalId,
-      ]);
+      const updated = await client.query('UPDATE entries SET visibility=$1,team_id=$2,updated_at=now() WHERE id=$3 AND owner_id=$4 RETURNING id',[toTier,toTier === 'team' ? identity.teamId : null,id,identity.principalId]);
       if (updated.rowCount !== 1) throw new Error('visibility update did not affect exactly one row');
-      await client.query(
-        `INSERT INTO visibility_audit_log (entry_key, actor_id, from_tier, to_tier) VALUES ($1, $2, $3, $4)`,
-        [key, identity.principalId, fromTier, toTier],
-      );
+      await client.query('INSERT INTO visibility_audit_log(entry_id,entry_key,actor_id,from_tier,to_tier) VALUES($1,$2,$3,$4,$5)',[id,current.rows[0].key,identity.principalId,fromTier,toTier]);
     });
   }
 }
-
 function rowToEntry(row: Record<string, unknown>): Entry {
-  return {
-    key: row.key as string,
-    title: row.title as string,
-    summary: row.summary as string,
-    category: row.category as string,
-    body: row.body as string,
-    visibility: row.visibility as VisibilityTier,
-    teamId: (row.team_id as string | null) ?? null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  };
+  return { id: String(row.id), embeddingModel:(row.embedding_model as string|null) ?? null, ownerId: String(row.owner_id), key: String(row.key), title: String(row.title),
+    summary: String(row.summary),category:String(row.category),body:String(row.body),visibility:row.visibility as VisibilityTier,
+    teamId:(row.team_id as string|null) ?? null,createdAt:String(row.created_at),updatedAt:String(row.updated_at) };
 }

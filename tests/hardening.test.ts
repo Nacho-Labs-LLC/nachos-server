@@ -83,23 +83,23 @@ test('hardening: real DB ownership, serialized audits, rollback, HTTP bounds, pa
     const request = (path: string, init: RequestInit = {}, token = tokens[0]) => fetch(base + path, { ...init, headers: { Authorization: `Bearer ${token}`, ...init.headers } });
     const post = (path: string, body: string) => request(path, { method: 'POST', body });
     for (const value of ['{', 'null', '[]', '42', '{}', JSON.stringify({ key: 1, title: [], body: false })]) {
-      assert.equal((await post('/v1/entries', value)).status, 400, value);
-      assert.equal((await post('/v1/entries/hardening-page-001/promote', value)).status, 400, value);
+      assert.equal((await post('/v2/entries', value)).status, 400, value);
+      assert.equal((await post('/v2/entries/' + (await store.get(A, 'hardening-page-001'))!.id + '/promote', value)).status, 400, value);
     }
     const good = { key: 'unused', title: 't', summary: '', category: '', body: '' };
     for (const field of ['key','title','summary','category','body'] as const) {
-      assert.equal((await post('/v1/entries', JSON.stringify({ ...good, [field]: 'x'.repeat(LIMITS[field] + 1) }))).status, 400, field);
+      assert.equal((await post('/v2/entries', JSON.stringify({ ...good, [field]: 'x'.repeat(LIMITS[field] + 1) }))).status, 400, field);
     }
     for (const limit of ['0', '-1', '1.5', 'NaN', 'Infinity', '101', '1e2', '']) {
-      assert.equal((await request('/v1/search?q=test&limit=' + limit)).status, 400);
-      assert.equal((await request('/v1/entries?limit=' + limit)).status, 400);
+      assert.equal((await request('/v2/search?q=test&limit=' + limit)).status, 400);
+      assert.equal((await request('/v2/entries?limit=' + limit)).status, 400);
     }
-    assert.equal((await request('/v1/search?q=' + 'x'.repeat(LIMITS.query + 1))).status, 400);
-    assert.equal((await request('/v1/entries?includeBody=yes')).status, 400);
-    assert.equal((await request('/v1/entries/%ZZ')).status, 400);
-    assert.equal((await post('/v1/entries', 'x'.repeat(LIMITS.requestBytes + 1))).status, 413);
+    assert.equal((await request('/v2/search?q=' + 'x'.repeat(LIMITS.query + 1))).status, 400);
+    assert.equal((await request('/v2/entries?includeBody=yes')).status, 400);
+    assert.equal((await request('/v2/entries/%ZZ')).status, 400);
+    assert.equal((await post('/v2/entries', 'x'.repeat(LIMITS.requestBytes + 1))).status, 413);
     const streamedStatus = await new Promise<number>((resolve, reject) => {
-      const req = http.request(base + '/v1/entries', { method: 'POST', headers: { Authorization: `Bearer ${tokens[0]}`, 'Transfer-Encoding': 'chunked' } }, (res) => { res.resume(); resolve(res.statusCode!); });
+      const req = http.request(base + '/v2/entries', { method: 'POST', headers: { Authorization: `Bearer ${tokens[0]}`, 'Transfer-Encoding': 'chunked' } }, (res) => { res.resume(); resolve(res.statusCode!); });
       req.on('error', reject);
       req.write('x'.repeat(LIMITS.requestBytes)); req.end('x');
     });
@@ -107,7 +107,7 @@ test('hardening: real DB ownership, serialized audits, rollback, HTTP bounds, pa
     let after: string | null = null;
     const keys: string[] = [];
     do {
-      const response = await request('/v1/entries?limit=7' + (after ? '&after=' + encodeURIComponent(after) : ''));
+      const response = await request('/v2/entries?limit=7' + (after ? '&after=' + encodeURIComponent(after) : ''));
       assert.equal(response.status, 200);
       const page = await response.json() as { entries: Array<{ key: string; body?: string }>; nextCursor: string | null };
       assert.ok(page.entries.length <= 7);
@@ -115,13 +115,13 @@ test('hardening: real DB ownership, serialized audits, rollback, HTTP bounds, pa
       keys.push(...page.entries.map((entry) => entry.key));
       after = page.nextCursor;
     } while (after);
-    assert.deepEqual(keys, Array.from({ length: 31 }, (_, i) => `hardening-page-${String(i + 1).padStart(3,'0')}`));
-    const defaultPage = await (await request('/v1/entries')).json() as { entries: unknown[]; nextCursor: unknown };
+    assert.deepEqual(keys.sort(), Array.from({ length: 31 }, (_, i) => `hardening-page-${String(i + 1).padStart(3,'0')}`));
+    const defaultPage = await (await request('/v2/entries')).json() as { entries: unknown[]; nextCursor: unknown };
     assert.equal(defaultPage.entries.length, 25); assert.ok(defaultPage.nextCursor);
-    const withBody = await (await request('/v1/entries?limit=1&includeBody=true')).json() as { entries: Array<{ body: string }> };
+    const withBody = await (await request('/v2/entries?limit=1&includeBody=true')).json() as { entries: Array<{ body: string }> };
     assert.equal(withBody.entries[0].body, 'BODY-SENTINEL');
-    assert.equal((await post('/v1/entries/hardening-page-001/promote', '{"visibility":"common"}')).status, 200);
-    const denied = await request('/v1/entries/hardening-page-001/promote', { method: 'POST', body: '{"visibility":"private"}' }, tokens[1]);
+    assert.equal((await post('/v2/entries/' + (await store.get(A, 'hardening-page-001'))!.id + '/promote', '{"visibility":"common"}')).status, 200);
+    const denied = await request('/v2/entries/' + (await store.get(A, 'hardening-page-001'))!.id + '/promote', { method: 'POST', body: '{"visibility":"private"}' }, tokens[1]);
     assert.equal(denied.status, 404);
     assert.equal((await owner.query("SELECT count(*) FROM visibility_audit_log WHERE entry_key='hardening-page-001'")).rows[0].count, '1');
     assert.equal((await fetch(base + '/v1/healthz')).status, 200);

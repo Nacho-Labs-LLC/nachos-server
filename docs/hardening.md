@@ -1,5 +1,7 @@
 # Bounded HTTP, deployment and upgrade operations
 
+> Historical hardening contract. **Namespace/API sections are superseded by [namespace-v2.md](namespace-v2.md)**: v1 entries/search return410; v2 UUIDs, owner aliases, ID cursors, private-only put, model metadata and offline003 migration now exist. Unchanged RLS/bounds/operational caveats still apply. No adapters or full pilot exist.
+
 ## HTTP contract
 
 Bearer tokens bind principals/teams server-side. Put requires string key/title/
