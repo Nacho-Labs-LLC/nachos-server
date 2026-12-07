@@ -1,76 +1,90 @@
 #!/usr/bin/env bash
-# Component 1 proof: actually exercise RLS against the live Postgres container as the
-# non-superuser app role. This is NOT a unit test with mocks — it's the real
-# acceptance bar (see docs/architecture — "verified means real backend, no mocks").
-set -euo pipefail
+# RLS proof: asserts expected row sets against a live Postgres as a non-owner role.
+# Exits non-zero on any mismatch — not a human-eyeballs-the-output script.
+# Adapted from the postgres-row-level-security-multitenant skill's template.
+set -uo pipefail
 
-PSQL="docker exec -i nachos-server-postgres-test-1 psql -U nachos_app -d nachos_test -v ON_ERROR_STOP=1"
+CONTAINER=${CONTAINER:-nachos-server-postgres-test-1}
+DB=${DB:-nachos_test}
+OWNER=${OWNER:-nachos_test}
+APP_ROLE=${APP_ROLE:-nachos_app}
+FAILS=0
 
-echo "=== seed teams + principals (as superuser, these tables aren't RLS'd in v1) ==="
-docker exec -i nachos-server-postgres-test-1 psql -U nachos_test -d nachos_test <<'SQL'
-INSERT INTO teams (id, name) VALUES
-  ('11111111-1111-1111-1111-111111111111', 'deposco'),
-  ('22222222-2222-2222-2222-222222222222', 'other-team');
+NATE=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+ADIUTOR=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+RANDO=cccccccc-cccc-cccc-cccc-cccccccccccc
+TEAM_A=11111111-1111-1111-1111-111111111111
+TEAM_B=22222222-2222-2222-2222-222222222222
 
+# One connection per call. The last output line is the result; SET noise sits above it.
+as_app() { # $1 principal, $2 team (may be empty), $3 sql
+  local setup="SET app.current_principal = '$1';"
+  [ -n "$2" ] && setup="$setup SET app.current_team = '$2';"
+  docker exec -i "$CONTAINER" psql -U "$APP_ROLE" -d "$DB" -tAqX -v ON_ERROR_STOP=1 -c "$setup $3" | tail -n1
+}
+
+# Fresh connection, no identity set: the honest "unset" path.
+anon() { # $1 sql
+  docker exec -i "$CONTAINER" psql -U "$APP_ROLE" -d "$DB" -tAqX -v ON_ERROR_STOP=1 -c "$1" | tail -n1
+}
+
+owner() { # $1 sql, seeds as the superuser
+  docker exec -i "$CONTAINER" psql -U "$OWNER" -d "$DB" -v ON_ERROR_STOP=1 -q -c "$1"
+}
+
+expect() { # $1 label, $2 expected, $3 actual
+  if [ "$2" = "$3" ]; then
+    echo "PASS $1"
+  else
+    echo "FAIL $1: expected [$2] got [$3]"
+    FAILS=$((FAILS + 1))
+  fi
+}
+
+KEYS_SQL="SELECT string_agg(key, ',' ORDER BY key) FROM entries;"
+
+# --- seed ---
+owner "
+INSERT INTO teams (id, name) VALUES ('$TEAM_A', 'team-a'), ('$TEAM_B', 'team-b') ON CONFLICT DO NOTHING;
 INSERT INTO principals (id, name, team_id, token_hash) VALUES
-  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'nate',    '11111111-1111-1111-1111-111111111111', 'x'),
-  ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'adiutor', '11111111-1111-1111-1111-111111111111', 'x'),
-  ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'rando',   '22222222-2222-2222-2222-222222222222', 'x');
-SQL
+  ('$NATE', 'nate', '$TEAM_A', 'x'), ('$ADIUTOR', 'adiutor', '$TEAM_A', 'x'), ('$RANDO', 'rando', '$TEAM_B', 'x')
+ON CONFLICT DO NOTHING;
+INSERT INTO entries (key, title, summary, category, body, owner_id, team_id, visibility) VALUES
+  ('nate-private', 't', 's', 'test', 'body', '$NATE', NULL, 'private'),
+  ('nate-team',    't', 's', 'test', 'body', '$NATE', '$TEAM_A', 'team'),
+  ('nate-common',  't', 's', 'test', 'body', '$NATE', NULL, 'common')
+ON CONFLICT (key) DO NOTHING;
+"
 
-echo
-echo "=== as 'nate': insert one entry per tier ==="
-$PSQL <<'SQL'
-SET app.current_principal = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-SET app.current_team = '11111111-1111-1111-1111-111111111111';
+# --- visibility matrix ---
+expect "owner sees own private, team, and common" \
+  "nate-common,nate-private,nate-team" "$(as_app "$NATE" "$TEAM_A" "$KEYS_SQL")"
+expect "same-team peer sees team and common, not private" \
+  "nate-common,nate-team" "$(as_app "$ADIUTOR" "$TEAM_A" "$KEYS_SQL")"
+expect "other team sees common only" \
+  "nate-common" "$(as_app "$RANDO" "$TEAM_B" "$KEYS_SQL")"
+expect "no identity on a fresh connection sees common only" \
+  "nate-common" "$(anon "$KEYS_SQL")"
 
-INSERT INTO entries (key, title, summary, category, body, owner_id, team_id, visibility)
-VALUES
-  ('nate-private', 'Nate private', 'summary', 'test', 'body', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', NULL, 'private'),
-  ('nate-team',    'Nate team',    'summary', 'test', 'body', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '11111111-1111-1111-1111-111111111111', 'team'),
-  ('nate-common',  'Nate common',  'summary', 'test', 'body', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', NULL, 'common');
-SQL
-
-echo
-echo "=== as 'nate': I should see all 3 of my own entries ==="
-$PSQL -c "SET app.current_principal = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; SET app.current_team = '11111111-1111-1111-1111-111111111111'; SELECT key, visibility FROM entries ORDER BY key;"
-
-echo
-echo "=== as 'adiutor' (SAME team as nate): should see nate-team + nate-common, NOT nate-private ==="
-$PSQL -c "SET app.current_principal = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; SET app.current_team = '11111111-1111-1111-1111-111111111111'; SELECT key, visibility FROM entries ORDER BY key;"
-
-echo
-echo "=== as 'rando' (DIFFERENT team): should see ONLY nate-common ==="
-$PSQL -c "SET app.current_principal = 'cccccccc-cccc-cccc-cccc-cccccccccccc'; SET app.current_team = '22222222-2222-2222-2222-222222222222'; SELECT key, visibility FROM entries ORDER BY key;"
-
-echo
-echo "=== as 'rando': attempting INSERT with nate's owner_id should FAIL (expect error) ==="
-set +e
-$PSQL -c "SET app.current_principal = 'cccccccc-cccc-cccc-cccc-cccccccccccc'; INSERT INTO entries (key, title, summary, category, body, owner_id, visibility) VALUES ('rando-spoof', 't', 's', 'c', 'b', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'private');" 2>&1
-RANDO_INSERT_RC=$?
-set -e
-if [ $RANDO_INSERT_RC -eq 0 ]; then
-  echo "FAIL: spoofed insert succeeded — RLS write policy is broken"
-  exit 1
+# --- write isolation ---
+if as_app "$RANDO" "$TEAM_B" "INSERT INTO entries (key, title, summary, category, body, owner_id, visibility) VALUES ('spoof', 't', 's', 'c', 'b', '$NATE', 'private');" >/dev/null 2>&1; then
+  echo "FAIL spoofed insert accepted"; FAILS=$((FAILS + 1))
 else
-  echo "PASS: spoofed insert correctly rejected"
+  echo "PASS spoofed insert rejected"
 fi
 
-echo
-echo "=== as 'rando': attempting to see entries with NO session var set should get ONLY common (fail-closed) ==="
-$PSQL -c "RESET app.current_principal; RESET app.current_team; SELECT key, visibility FROM entries ORDER BY key;"
+updated=$(as_app "$RANDO" "$TEAM_B" "UPDATE entries SET body = 'hacked' WHERE key = 'nate-common' RETURNING key;")
+expect "cross-owner UPDATE matches zero rows" "" "$updated"
+expect "owner body untouched after cross-owner UPDATE" \
+  "body" "$(as_app "$NATE" "$TEAM_A" "SELECT body FROM entries WHERE key = 'nate-common';")"
 
-echo
-echo "=== as 'rando': attempting UPDATE on nate's entry should affect 0 rows (RLS filters it out, not an error) ==="
-$PSQL -c "SET app.current_principal = 'cccccccc-cccc-cccc-cccc-cccccccccccc'; UPDATE entries SET body = 'hacked' WHERE key = 'nate-common';"
-echo "--- verify nate's entry body is untouched ---"
-$PSQL -c "SET app.current_principal = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; SELECT key, body FROM entries WHERE key = 'nate-common';"
+deleted=$(as_app "$RANDO" "$TEAM_B" "DELETE FROM entries WHERE key = 'nate-private' RETURNING key;")
+expect "cross-owner DELETE matches zero rows" "" "$deleted"
+expect "owner row still present after cross-owner DELETE" \
+  "nate-private" "$(as_app "$NATE" "$TEAM_A" "SELECT key FROM entries WHERE key = 'nate-private';")"
 
-echo
-echo "=== as 'rando': attempting DELETE on nate's private entry should affect 0 rows ==="
-$PSQL -c "SET app.current_principal = 'cccccccc-cccc-cccc-cccc-cccccccccccc'; DELETE FROM entries WHERE key = 'nate-private';"
-echo "--- verify nate-private still exists ---"
-$PSQL -c "SET app.current_principal = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; SELECT key FROM entries WHERE key = 'nate-private';"
-
-echo
-echo "All RLS proof queries ran. Manually verify the row sets above match the expectations in each section header."
+if [ "$FAILS" -gt 0 ]; then
+  echo "$FAILS RLS check(s) failed"
+  exit 1
+fi
+echo "all RLS checks passed"
