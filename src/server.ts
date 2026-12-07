@@ -92,12 +92,37 @@ export function createServer(options: ServerOptions): http.Server {
       sendJson(res, 410, { error: 'global-key API retired; negotiate /v2/capabilities', code: 'api_version_retired' });
       return;
     }
+    if (req.headers['idempotency-key'] !== undefined) throw new InputError('idempotency-key unsupported');
+    if (/^\/v2\/(batch|atomic-batch|history|revert|reconciliation|provenance)(\/|$)/.test(url.pathname)) {
+      sendJson(res, 400, { error: 'operation unsupported', code: 'unsupported' });
+      return;
+    }
     if (method === 'GET' && url.pathname === '/v2/capabilities') {
       const model = await getEmbedder();
       sendJson(res, 200, { apiVersion: 2, entryIdentity: 'uuid', aliases: 'owner-scoped', defaultVisibility: 'private',
         model: { id: model.getModelId?.() ?? null, dimensions: await model.getDimension() },
         search: { ordering: '0.6*cosine+0.4*ts_rank', rank: 'cosine_similarity', threshold: false },
-        limits: LIMITS, unsupported: ['batch', 'history', 'revert', 'reconciliation', 'resources', 'stats', 'idempotency-key'] });
+        features: { manifest: true, resources: true, stats: true, promotion: true },
+        limits: LIMITS, unsupported: ['batch', 'atomic-batch', 'history', 'revert', 'reconciliation', 'provenance', 'idempotency-key'] });
+      return;
+    }
+    if (method === 'GET' && url.pathname === '/v2/stats') {
+      sendJson(res, 200, await store.stats(identity));
+      return;
+    }
+    if (method === 'GET' && (url.pathname === '/v2/manifest' || url.pathname === '/v2/resources')) {
+      const page = await store.listPage(identity, {
+        limit: integer(url.searchParams.get('limit'), LIMITS.page, 25),
+        ...(url.searchParams.has('after') ? { after: text(url.searchParams.get('after'), 'key', true) } : {}),
+        includeBody: false,
+      });
+      sendJson(res, 200, { ...page, snapshot: false });
+      return;
+    }
+    const resourceMatch = /^\/v2\/resources\/([^/]+)$/.exec(url.pathname);
+    if (method === 'GET' && resourceMatch) {
+      const entry = await store.getById(identity, decodeURIComponent(resourceMatch[1]));
+      sendJson(res, entry ? 200 : 404, entry ? { entry } : { error: 'not found' });
       return;
     }
     const aliasMatch = /^\/v2\/aliases\/([^/]+)$/.exec(url.pathname);

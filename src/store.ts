@@ -97,6 +97,18 @@ export class NachosStore {
       }), nextCursor: res.rows.length > limit ? String(rows[rows.length-1].id) : null };
     });
   }
+  /** Fixed-size readable-only aggregates; FORCE RLS applies before aggregation. */
+  async stats(identity: Identity) {
+    return withIdentity(this.pool, identity, async client => {
+      await client.query("SET LOCAL statement_timeout = '15s'");
+      // Do not scan bodies or return attacker-controlled grouping keys.
+      const res = await client.query(`SELECT count(*)::text AS readable,
+        count(*) FILTER (WHERE visibility='private')::text AS private,
+        count(*) FILTER (WHERE visibility='team')::text AS team,
+        count(*) FILTER (WHERE visibility='common')::text AS common FROM entries`);
+      return { counts: res.rows[0], scope: 'readable', snapshot: false };
+    });
+  }
   async search(identity: Identity, query: string, limit = 10): Promise<SearchResult[]> {
     text(query,'query',true); limit = integer(limit,LIMITS.search,10);
     const vector = toPgVectorLiteral(await embedQuery(query));
