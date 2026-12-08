@@ -1,77 +1,9 @@
-# Company-brain integration boundary and unresolved gates
+# Company-brain integration boundary
 
-> Historical hardening contract. **Namespace/API sections are superseded by [namespace-v2.md](namespace-v2.md)**: v1 entries/search return410; v2 UUIDs, owner aliases, ID cursors, private-only put, model metadata and offline003 migration now exist. Unchanged RLS/bounds/operational caveats still apply. No adapters or full pilot exist.
+Current contracts: [API/identity/model/retry](namespace-v2.md), [client enrollment](../REMOTE.md), [build/migration/rollback](../RELEASE.md). API v2 uses immutable UUIDs and exact owner-scoped aliases. Hermes0.8.0/MCP0.6.0 candidates implement opt-in remote storage; local remains default. These are unpublished candidates, not installed-release claims.
 
-Decision-ready local contract; not a remote implementation or feature-parity claim.
-Source assessment: server ad607d9, MCP f21e1a4, plugin remote main
-8c38a78b521ff5c9eeb82fcccb4c8032c7a2826a. The plugin's canonical 1605d33
-plus four local commits/untracked docs is preserved, not integrated or retested here.
+Server owns storage, embeddings, search ordering, ACL and successful visibility-transition audit. Clients do not download/rebuild a private corpus or return stale cached remote content. Common means authenticated principals in one deployment, not public/multi-company tenancy. Distinct unrelated profiles need distinct principals. Local shared directories do not imply server sharing. Employer/family data is not imported by this release.
 
-## Recommended ownership
+Local provenance/history/revert/reconciliation and atomic batch are not remote APIs. Resources/stats/manifest are bounded and access-filtered; sequential client multi_put can commit prefixes and unknown outcomes require canonical readback. Equal vector dimensions do not imply model/prefix/dtype compatibility. Server embeddings0.7 and MCP local embeddings0.6 have separate intentional contexts; remote clients use the server's model.
 
-Server is authoritative for shared entry state, search, identity/ACL and successful
-visibility-transition audit. Embedding library supplies model/vector primitives;
-Hermes plugin and MCP adapt workflow/protocol, not parallel full-corpus indexes of
-server-private data. The server's current 384-dimensional vector column is a hard
-model compatibility constraint; equal dimension alone does not make models or
-query/document prefixes interchangeable. Persist model identity/version before
-migration or mixing clients; remote Bedrock dimensions commonly differ.
-
-One company per deployment. `common` means all authenticated principals of that
-company, not all companies or public internet. RLS guards row filters, not wrong
-identity assignment or compromised DB app credentials. Callers may not choose their
-own owner/team; bind each bearer token to principal/team server-side. Team changes,
-revocation, cached recall, resources and stats must all have the same access scope.
-No local shared-directory-to-common equivalence is authorized.
-
-## Actual seams and gaps
-
-| Surface | Actual state | Required contract before remote clients |
-| --- | --- | --- |
-| Server `src/store.ts`, `src/server.ts` | key/title/summary/category/body/visibility, CRUD/list/search/promotion | Stable IDs vs slugs; team/owner namespace; collision/link/provenance mapping; compatibility and version negotiation |
-| Plugin `nachos_core/store/base.py`, sqlite_store.py, md_store.py | Local storage abstraction; recall builds local lexical/vector indexes | Add server-side retrieval seam, not a CRUD swap that downloads all private bodies; normalize ranking/threshold semantics |
-| Plugin `nachos_core/toc.py`, memory.py | Manifest intentionally includes every title, even over budget; profile/shared semantics | Bounded manifest/navigation and access-scoped cache invalidation/revocation; current server key pagination is only a primitive |
-| Plugin history.py, snapshots.py, reconciliation code | Local provenance, links, supersession, history/revert and reconciliation workflows | Explicit capabilities, atomicity and unsupported-operation errors; server superseded_by column alone is not these APIs |
-| MCP `src/index.ts`, config.ts | id/text/metadata, batch, filters, clear, resources/stats; local JSON SemanticSearch store | Mapping to server fields/visibility; batch atomicity/idempotency; bounded clear semantics; resource/stat scoping; no remote storage implemented |
-| Embeddings | Server ^0.7.0, MCP ^0.6.0 dependency lines | Pin actual model/vector/dimension/prefix/score contract for pilot; do not silently re-embed or reinterpret similarity thresholds |
-
-No reviewed remote revision implements a Hermes RemoteHTTPStore or MCP remote
-storage selector. MCP provider selects embedding generation (transformers/bedrock),
-not storage location; `remote` and typos are now rejected. No remote adapter or
-namespace redesign is part of this slice.
-
-The global server key primary key means a cross-owner same-slug private put fails
-rather than creating independent entries. Keep that as a design gate. Decide stable
-entry IDs, owner/team key namespaces, rename/link rules and collision handling once,
-then carry that decision to both clients and migration tooling. Do not hide the
-collision by overwriting, promoting to common, or assuming a title is identity.
-
-Search orders by a weighted lexical/semantic score but exposes semantic rank today.
-Agree score meaning, threshold, tie behavior and truncation before client parity
-claims. Local recall and server search are not transparently interchangeable.
-
-MCP reserved metadata validation protects new index and batch writes. It does not
-repair legacy malformed stores or convert local store metadata into server ACLs.
-Local tools/resources currently expose the entire single configured local index to
-that MCP process's caller; that is not proof of scoped remote resources/stats.
-
-## Migration and distribution hold
-
-Require inventory of IDs, owners, teams, links, provenance/history and source model;
-explicit visibility assignment; dry-run collision report; resumable/idempotent copy;
-checksummed reconciliation; rollback without duplicate writes; model compatibility;
-access/revocation verification; ordered schema upgrades and demonstrated independent
-restore. The new token index migration is narrow, not this migration system. No live
-memory read/copy/migration or backup/restore rehearsal occurred in this hardening pass.
-
-## Smallest next pilot (not implemented)
-
-After namespace and retrieval contract decisions, use one disposable company DB,
-two principals on different teams and two clients (one plugin, one MCP), each with
-its own token. Prove private exclusion through get/search/list/resources/stats and
-caches, explicit owner promotion to team/common with exact audit, denial of non-owner
-mutation, revocation/team-change cache invalidation, bounded navigation, model/score
-agreement and one provenance/history operation or explicit unsupported result.
-Include same-slug collision, failed batch/retry idempotency and resumable import/
-rollback followed by independent restore. Keep employer/family contexts separate.
-Only then discuss a limited distribution; this document does not authorize it.
+Historical namespace/pilot gaps have been implemented and independently tested with synthetic fixtures, not deployed here. No general existing-memory migration system, mixed-model reindex, hosted CI or real-home operational acceptance is implied. Preserve complete local state and use fresh processes for rollback. See RELEASE for separate configuration, schema and data recovery constraints.

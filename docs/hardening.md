@@ -1,6 +1,6 @@
 # Bounded HTTP, deployment and upgrade operations
 
-> Historical hardening contract. **Namespace/API sections are superseded by [namespace-v2.md](namespace-v2.md)**: v1 entries/search return410; v2 UUIDs, owner aliases, ID cursors, private-only put, model metadata and offline003 migration now exist. Unchanged RLS/bounds/operational caveats still apply. No adapters or full pilot exist.
+> Historical v1 HTTP sections below are archival, NOT current request instructions. Use [namespace-v2.md](namespace-v2.md) for current routes/private-only puts/UUID cursors and [RELEASE.md](../RELEASE.md) for current build, ordered002→003 upgrade and rollback. Remote adapters and synthetic installed fixture acceptance exist; live deployment remains separate. RLS/bounds/operational caveats still apply.
 
 ## HTTP contract
 

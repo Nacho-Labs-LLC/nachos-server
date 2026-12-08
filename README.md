@@ -9,11 +9,7 @@ See [integration boundary and gaps](docs/integration-contract.md) and
 
 ## Status
 
-Schema/RLS, TypeScript store, HTTP API, local embeddings, admin CLI and example
-Compose deployment exist. RemoteHTTPStore clients and local-memory migration do
-not. This bounded local hardening pass is not end-to-end company-brain acceptance
-or production-readiness approval. API v2 now uses immutable UUIDs and owner-scoped aliases; see
-[the authoritative v2 contract](docs/namespace-v2.md). v1 entry/search routes return410, never silently reinterpret keys.
+This unpublished candidate implements API v2 and opt-in remote clients: server 0.2.0, Hermes plugin 0.8.0 and MCP 0.6.0. Local client storage remains default. See [RELEASE.md](RELEASE.md) for distribution/build/rollback and [REMOTE.md](REMOTE.md) for enrollment. The [authoritative v2 contract](docs/namespace-v2.md) covers UUID identity, owner aliases, model and retries. Authenticated v1 entry/search returns410; `/v1/healthz` and `/v1/readyz` remain probes. Synthetic-fixture acceptance is not publication, Windows or live-home acceptance. No general existing-memory migration is implied.
 
 ## Component 1: schema + Row-Level Security
 
@@ -90,6 +86,8 @@ docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/
 docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/<db>" \
   nachos-server node dist/admin.js create-principal --name <name> --team <team>
 ```
+
+**Enrollment warning:** `create-principal --name NAME` generates a new token and replaces the team/token hash when NAME exists. Inspect the intended principal first; never replay enrollment as a health check. Token output is secret: keep it out of ordinary logs/evidence.
 
 ### Historical deployment findings (not fresh live-stack acceptance in this pass)
 

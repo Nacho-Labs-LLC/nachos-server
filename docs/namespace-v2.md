@@ -1,6 +1,6 @@
-# Stage1 contract — company-brain API v2
+# Company-brain API v2 contract
 
-Status: implemented foundation, awaiting independent QA; NOT remote-client or pilot acceptance.
+Status: implemented in unpublished server0.2.0/plugin0.8.0/MCP0.6.0 candidates. Earlier isolated synthetic-fixture acceptance is not live deployment or release acceptance. Source-binding notes below are historical provenance, not consumer prerequisites.
 
 ## Source binding and boundaries
 
@@ -28,7 +28,9 @@ All v2 operations require bearer auth:
 | --- | --- |
 | GET `/v2/capabilities` | apiVersion2; UUID identity; owner aliases; private default; actual initialized provider model ID (nullable when unavailable in provider) and dimensions; limits, search semantics and unsupported list |
 | POST `/v2/entries` | owner-alias upsert with `{key,title,summary,category,body,visibility?:"private"}`;200 `{ok:true,entry}`; returns canonical ID |
-| GET `/v2/aliases/:encodedKey` | ONLY authenticated owner's alias;200 `{entry}` or404 |
+| GET `/v2/aliases?key=:encodedValue` | Exact owner alias including dots/slashes/percent/case; one nonempty key, no extra parameters;200 `{entry}` or404. Legacy path form remains for ordinary aliases. |
+| GET `/v2/stats` | Readable counts, decimal strings, fixed four counts; no global hidden totals |
+| GET `/v2/manifest`, `/v2/resources` | Readable metadata pages; default25/max100, UUID cursor; no all-page body hydration |
 | GET `/v2/entries/:uuid` | RLS-scoped shared/own ID lookup;200 `{entry}` or404 |
 | DELETE `/v2/entries/:uuid` | owner-only;200 `{ok:true}` or404 `{ok:false}` |
 | PATCH `/v2/entries/:uuid/alias` | owner-only rename `{key}`;200 `{entry}` or404/409 |
@@ -46,11 +48,11 @@ Search orders descending by `0.6*cosine_similarity + 0.4*ts_rank`, ties by UUID.
 
 Owner-alias put is atomic upsert; repeating the same alias preserves ID, content last-committed-write wins (no optimistic revision preconditions). Deleted then recreated aliases get NEW IDs; old IDs never resolve to a replacement. Delete returns404 on replay. Rename replay succeeds while current alias matches; concurrent conflict returns409, no partial rename. Promotion locks by ID/owner, checks exactly one updated row, inserts `(entry_id,entry_key snapshot,actor_id,from_tier,to_tier)` in the SAME transaction; failed audit rolls back state. Same-tier replay produces no audit. Concurrent transitions chain correctly. Network timeout may hide a committed operation: caller must read canonical ID/own alias before retry. There is NO idempotency-key registry, exactly-once request guarantee or batch API.
 
-Unsupported capabilities: batch, history, revert, reconciliation, resources, stats, idempotency-key. No remote adapter exists. Stage2 must gate unsupported operations clearly rather than issue local fallback or claim parity; add bounded access-filtered manifest/resources/stats transport before claiming those pilot paths. It must not rebuild local full private corpora or reuse cached content across identities/revocation. Local capture/provenance/history/reconciliation is not converted into server ACL or feature support. Unknown request metadata is rejected, not authorization.
+Unsupported: batch/atomic-batch, history, revert, reconciliation, provenance, idempotency-key and optimistic-CAS guarantees. Plugin/MCP remote adapters expose bounded access-filtered manifests/resources/stats without a local corpus or stale fallback. Sequential client multi_put (max25) can commit a prefix; unknown outcomes require canonical own-alias readback before resume. No exactly-once or atomic multi-put guarantee. Local metadata/capture/history is not server authorization or feature support.
 
 ## Offline ordered migration and rollback
 
-For DISPOSABLE DBs only in this stage; no live application authorized. Separate schema-owner role, stopped writers, backup retained. Fresh bootstrap applies001,002,003; existing schema applies002 then003, never reruns001. Compose example now mounts both ordered upgrades on fresh initialization only; it is not deployed or a live-volume upgrader.
+Separate schema-owner role, stopped writers, verified backup retained. Fresh bootstrap applies001,002,003; existing schema applies002 then003, never reruns001. Compose mounts ordered upgrades on fresh initialization only; it does not upgrade an existing volume. See [release operations](../RELEASE.md) before any live change.
 
 003 is one transaction with advisory lock and table locks. Existing global keys are unique: preserve each exact key as its owner's alias and immutable `legacy_key`, allocate one UUID per row without deletion/merge/suffixes, leave body/vector/owner/visibility/timestamps intact, convert `superseded_by` references by old globally unique key to target UUID. Same-slug import collisions outside this old schema are NOT auto-resolved. Ledger version3 makes successful replay preserve assigned IDs. Conflicting DDL/constraint failure rolls back all schema/data changes and permits correction/retry. Migration ownership/ACL remains separate from API app role; FORCE RLS/grants retained.
 
@@ -58,4 +60,4 @@ Existing audit rows are retained EXACTLY with `entry_id=NULL`: historical global
 
 `003_entry_namespace.rollback.sql` is an explicit offline lossless-schema rollback ONLY before namespace writes: refuses any new row (NULL legacy_key), changed alias, persisted model identity, duplicate global alias or new ID-bearing audit. On refusal its transaction leaves the v2 database intact. Otherwise restores original global PK and supersession text links, preserving original contents/audits; removes new columns and ledger version3. Reapplying forward after successful offline rollback allocates new UUIDs: do not expose these provisional IDs before the migration is accepted. Once clients write v2, use separately rehearsed backup restore/reconciliation, NOT forced down-migration. No live restore rehearsal or local-memory import is claimed.
 
-Stage1 evidence and exact final commits: HANDOFF.md. Independent QA must execute affected paths and migration/down/refusal. Stage2/3 remain coordinator-routed after Stage1 PASS.
+Model compatibility: equal384 dimensions is insufficient; dtype, pooling, normalization and query/document prefixes define vector space. Capabilities describe the running provider, not compatibility of legacy unknown-model vectors. No automatic mixed-model reindex. [REMOTE.md](../REMOTE.md) documents client retries and [RELEASE.md](../RELEASE.md) documents build, ordered migration and separate-empty-DB recovery.

@@ -41,4 +41,4 @@ HTTPS origin only, no userinfo/path/query/fragment; all redirects rejected. Requ
 
 Rollback: stop the remote client, restore the saved local config and restart a fresh instance with local mode. This does not remove remote writes or import them; local store remains unchanged. Full installed multi-profile pilot/import/separate-DB restore is Stage3, not this adapter slice.
 
-Authoritative API/retry/security details and evidence live in the approved company-brain-dogfood CONTRACT.md Stage2 addendum and stage2/HANDOFF.md. No deployment/publication is implied.
+Current self-contained [API/identity/model/retry contract](docs/namespace-v2.md) and [build/ordered migration/recovery](RELEASE.md) ship with this package. No private build package is required. Common means authenticated deployment principals, not public/cross-company access. Use distinct principals for unrelated profiles; do not import employer/family/private memories by inference. Replaying create-principal replaces an existing principal's team/token hash: never use enrollment as a health check or log token output.
