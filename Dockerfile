@@ -1,25 +1,35 @@
-FROM node:20-slim AS build
+FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS base
+# Build tools stay outside production. Both stages use stable Debian13.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
+FROM base AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-# allowScripts in package.json already records the one-time approval for
-# onnxruntime-node/protobufjs/esbuild/fsevents (see nachos-embeddings'
-# postinstall need); npm ci reads it directly, no separate approve step.
+# Normal optional native dependencies and their install scripts are required.
 RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:20-slim AS runtime
-WORKDIR /app
-ENV NODE_ENV=production
-# onnxruntime-node's native binary and the model cache live under node_modules —
-# copy the whole thing rather than re-running npm ci with scripts blocked again.
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY --from=build /app/package.json ./package.json
-COPY schema ./schema
+FROM build AS production-dependencies
+RUN npm prune --omit=dev
+# Seed the empty cache mountpoint; never rewrite an existing home/volume.
+RUN mkdir -p /runtime-cache/nachos-embeddings
 
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c AS runtime
+# HTTP serving uses Node only. PG16 backup tools live in a separate service.
+# COPY creates /app as root-owned; WORKDIR must not create it as inherited nonroot.
+ENV NODE_ENV=production \
+    HOME=/home/nonroot \
+    NACHOS_EMBEDDINGS_CACHE=/var/cache/nachos-embeddings
+COPY --from=production-dependencies /app/node_modules /app/node_modules
+COPY --from=build /app/dist /app/dist
+COPY --from=build /app/package.json /app/package.json
+COPY schema /app/schema
+WORKDIR /app
+COPY --from=production-dependencies --chown=65532:65532 /runtime-cache/ /var/cache/
+USER 65532:65532
 EXPOSE 8420
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8420) + '/v1/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-
-CMD ["node", "dist/index.js"]
+  CMD ["/nodejs/bin/node", "--input-type=module", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8420) + '/v1/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+ENTRYPOINT ["/nodejs/bin/node"]
+CMD ["dist/index.js"]

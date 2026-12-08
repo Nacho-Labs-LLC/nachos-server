@@ -1,6 +1,14 @@
-# 0.2.0 — API v2 release candidate
+# 0.2.1 — dependency refresh candidate (unpublished)
 
-Unpublished. This is the pre-1.0 minor breaking boundary from 0.1.0: authenticated v1 entry/search routes return 410; health/readiness probes remain at v1. Upgrade clients together: hermes-plugin-nachos 0.8.0 and @nacho-labs/mcp-semantic-search 0.6.0. Neither client enables remote storage by default.
+- Refresh pg, types and tooling; preserve API v2, schema, model384, ACL/RLS and Node >=20.9.0 consumers.
+- Pin maintained Node26.14.0 stable Debian13 build/distroless nonroot runtime and PgBouncer1.26.1. Remove genuinely unused shell/ACL-linked utilities from the HTTP image by using the supported minimal base; no cross-distro library transplant. Entrypoint/health use /nodejs/bin/node directly.
+- Use a new UID65532-owned model-cache-nonroot volume; preserve the previous cache and PostgreSQL volumes for rollback. See docs/container-dependencies.md for ownership, external ACL-tooling and exact security holds.
+- Track statement_timeout through transaction pooling, cancellation and cross-client reset. No PostgreSQL major migration/live changes.
+- See docs/container-dependencies.md; package audits do not waive image findings.
+
+# 0.2.0 — published API v2 source release
+
+This is the pre-1.0 minor breaking boundary from 0.1.0: authenticated v1 entry/search routes return 410; health/readiness probes remain at v1. Upgrade clients together: hermes-plugin-nachos 0.8.0 and @nacho-labs/mcp-semantic-search 0.6.0. Neither client enables remote storage by default.
 
 - UUID entry identity, immutable owner custody, exact owner-scoped aliases and private-at-creation writes; sharing is a separate, audited owner action.
 - Fresh authorization on every request; current-team ACLs, transactional promotions and safe same-tier replay after team changes.

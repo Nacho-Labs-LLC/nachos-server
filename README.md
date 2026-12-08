@@ -82,9 +82,9 @@ cp .env.example .env   # fill in real secrets, never commit .env
 docker compose up --detach
 # first-ever boot: schema + nachos_app role auto-apply via docker-entrypoint-initdb.d
 docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/<db>" \
-  nachos-server node dist/admin.js create-team --name <team>
+  nachos-server /nodejs/bin/node dist/admin.js create-team --name <team>
 docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/<db>" \
-  nachos-server node dist/admin.js create-principal --name <name> --team <team>
+  nachos-server /nodejs/bin/node dist/admin.js create-principal --name <name> --team <team>
 ```
 
 **Enrollment warning:** `create-principal --name NAME` generates a new token and replaces the team/token hash when NAME exists. Inspect the intended principal first; never replay enrollment as a health check. Token output is secret: keep it out of ordinary logs/evidence.
