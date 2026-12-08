@@ -1,30 +1,28 @@
 # nachos-server
 
-Self-hosted, multi-tenant memory backend for `hermes-plugin-nachos`. Lets multiple
-Hermes gateways (different machines, different people) share one memory store with
-Postgres Row-Level-Security-enforced private/team/common visibility tiers.
+Self-hosted Postgres+pgvector memory backend with private/team/common visibility.
+**One company per deployment**, not isolated multi-company tenancy. Common means
+all principals in that deployment, not public internet or another company.
 
-Design doc: see `~/.hermes/plans/2026-12-07_153300-nachos-v1-company-brain.md` for the
-full 6-component architecture and the decisions behind it (why Postgres over SQLite/
-NoSQL/Elasticsearch, why RLS over app-layer-only enforcement, repo split rationale).
+See [integration boundary and gaps](docs/integration-contract.md) and
+[HTTP/deployment/upgrade operations](docs/hardening.md) for the current contract.
 
 ## Status
 
-**Component 1 (schema + RLS) — done, proven against a real container, not mocked.**
-Components 2-6 (PostgresStore driver, HTTP API, RemoteHTTPStore client, docker-compose
-deploy, migration) not yet started.
+This unpublished candidate implements API v2 and opt-in remote clients: server 0.2.0, Hermes plugin 0.8.0 and MCP 0.6.0. Local client storage remains default. See [RELEASE.md](RELEASE.md) for distribution/build/rollback and [REMOTE.md](REMOTE.md) for enrollment. The [authoritative v2 contract](docs/namespace-v2.md) covers UUID identity, owner aliases, model and retries. Authenticated v1 entry/search returns410; `/v1/healthz` and `/v1/readyz` remain probes. Synthetic-fixture acceptance is not publication, Windows or live-home acceptance. No general existing-memory migration is implied.
 
 ## Component 1: schema + Row-Level Security
 
 `schema/001_init.sql` — tables (`teams`, `principals`, `entries`, `visibility_audit_log`),
-the `visibility_tier` enum, and the RLS policies that are the actual security boundary:
-a bug in the HTTP layer's auth code cannot leak a `private` row, because the database
-itself refuses it regardless of what the application asks for.
+the `visibility_tier` enum, and RLS policies that defend against missing row filters
+for the identity assigned by trusted app code. Incorrect token/principal/team binding
+can leak data; a compromised app credential can set identity GUCs and forge its own
+audit records. The audit is not tamper-proof against compromised application access.
 
 **Critical operational rule:** `nachos-server` MUST connect to Postgres as a
 non-superuser, non-table-owner role (`nachos_app` in the test setup). Superusers and
-table owners bypass RLS even with `FORCE ROW LEVEL SECURITY` set — if the server ever
-connects as the migration/owner role, every tier check silently stops applying.
+BYPASSRLS roles bypass RLS even with FORCE set. FORCE does apply to table owners,
+but owners can alter policies. Never give the API migration/owner credentials.
 
 **Per-request contract:** every query must run inside a transaction that calls
 `SET LOCAL app.current_principal = '<uuid>'` (and `app.current_team` when applicable)
@@ -39,6 +37,7 @@ of throwing `invalid input syntax for type uuid: ""`.
 ```bash
 docker compose -f docker-compose.test.yml up -d
 docker exec -i nachos-server-postgres-test-1 psql -U nachos_test -d nachos_test < schema/001_init.sql
+# Apply schema/002_token_hash_unique.sql and schema/003_entry_namespace.sql next.
 # create the non-superuser nachos_app role — see tests/proof_rls.sh header comment
 bash tests/proof_rls.sh
 ```
@@ -60,13 +59,15 @@ correctness is the entire security model for the company-brain use case.
 
 - `teams`/`principals` are not RLS'd themselves (small, admin-managed tables in v1 —
   acceptable for now, revisit if the principal roster grows).
-- No pytest/CI wiring yet for the RLS proof — `tests/proof_rls.sh` is a manual
-  assertion-based script (exits non-zero on mismatch), not yet wired into a
-  test runner. The TS test suite (`npm test`) covers Components 2-4.
+- No hosted CI wiring yet for the RLS proof. `tests/run-disposable.py` runs
+  the assertion-based tests/proof_rls.sh plus the TS suite against its own isolated
+  resources and verifies cleanup; see docs/hardening.md.
 - Role creation (`nachos_app`) in the production stack runs automatically via
   `deploy/init/002_create_app_role.sh` on first container init only — schema
-  changes after first deploy need a real migration tool (not yet built; v1 is
-  a single `schema/001_init.sql`).
+  changes after first deploy are not automatic. The only bounded ordered upgrade
+  includes schema/002_token_hash_unique.sql followed by schema/003_entry_namespace.sql;
+  see docs/namespace-v2.md for replay, offline rollback and refusal rules. No general upgrade
+  framework exists. Never rerun 001 on an existing database.
 
 ## Component 5: Docker Compose deployment
 
@@ -86,7 +87,9 @@ docker compose exec -T -e DATABASE_URL="postgresql://<owner>:<pw>@postgres:5432/
   nachos-server node dist/admin.js create-principal --name <name> --team <team>
 ```
 
-### Real bugs this surfaced (all fixed, all confirmed against the live stack — not reasoned about)
+**Enrollment warning:** `create-principal --name NAME` generates a new token and replaces the team/token hash when NAME exists. Inspect the intended principal first; never replay enrollment as a health check. Token output is secret: keep it out of ordinary logs/evidence.
+
+### Historical deployment findings (not fresh live-stack acceptance in this pass)
 
 1. **Init script silently skipped.** `deploy/init/002_create_app_role.sh` lacked
    the executable bit; `docker-entrypoint.sh` silently continued past it

@@ -47,13 +47,13 @@ KEYS_SQL="SELECT string_agg(key, ',' ORDER BY key) FROM entries;"
 owner "
 INSERT INTO teams (id, name) VALUES ('$TEAM_A', 'team-a'), ('$TEAM_B', 'team-b') ON CONFLICT DO NOTHING;
 INSERT INTO principals (id, name, team_id, token_hash) VALUES
-  ('$NATE', 'nate', '$TEAM_A', 'x'), ('$ADIUTOR', 'adiutor', '$TEAM_A', 'x'), ('$RANDO', 'rando', '$TEAM_B', 'x')
+  ('$NATE', 'nate', '$TEAM_A', 'nate-proof-hash'), ('$ADIUTOR', 'adiutor', '$TEAM_A', 'adiutor-proof-hash'), ('$RANDO', 'rando', '$TEAM_B', 'rando-proof-hash')
 ON CONFLICT DO NOTHING;
 INSERT INTO entries (key, title, summary, category, body, owner_id, team_id, visibility) VALUES
   ('nate-private', 't', 's', 'test', 'body', '$NATE', NULL, 'private'),
   ('nate-team',    't', 's', 'test', 'body', '$NATE', '$TEAM_A', 'team'),
   ('nate-common',  't', 's', 'test', 'body', '$NATE', NULL, 'common')
-ON CONFLICT (key) DO NOTHING;
+ON CONFLICT (owner_id,key) DO NOTHING;
 "
 
 # --- visibility matrix ---

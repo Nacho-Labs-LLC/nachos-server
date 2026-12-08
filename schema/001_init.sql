@@ -1,7 +1,7 @@
 -- Component 1: schema + Row-Level Security for the nachos-server "company brain".
--- RLS is the actual security boundary for private/team/common visibility — a bug in
--- the HTTP layer's auth check must NOT be able to leak a private row, because the
--- database itself refuses it. See docs/architecture.md for the full design rationale.
+-- RLS filters visibility for the identity assigned by trusted application code.
+-- It does not protect against incorrect auth identity binding or compromised app
+-- credentials (which can set these identity GUCs). One company per deployment.
 
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;  -- gen_random_uuid()
@@ -21,6 +21,9 @@ CREATE TABLE principals (
     created_at    timestamptz NOT NULL DEFAULT now(),
     last_used_at  timestamptz
 );
+
+-- Also applied to existing installs by ordered migration 002_token_hash_unique.sql.
+CREATE UNIQUE INDEX principals_token_hash_uidx ON principals (token_hash);
 
 CREATE TABLE entries (
     key               text PRIMARY KEY,

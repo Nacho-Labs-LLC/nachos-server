@@ -1,18 +1,22 @@
 {
   "name": "@nacho-labs/nachos-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted, multi-tenant Postgres+pgvector memory backend for hermes-plugin-nachos and mcp-semantic-search's remote mode.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": ["dist", "schema", "README.md", "REMOTE.md", "RELEASE.md", "docs"],
   "engines": {
     "node": ">=20.9.0"
   },
   "license": "MIT",
   "scripts": {
     "build": "tsc",
+    "start": "node dist/index.js",
+    "prepack": "npm run build",
+    "test:package": "node --test tests/package.test.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-force-exit --test-timeout=60000 --import tsx/esm tests/*.test.ts"
+    "test": "node --test --test-concurrency=1 --test-force-exit --test-timeout=180000 --import tsx/esm tests/*.test.ts"
   },
   "dependencies": {
     "@nacho-labs/nachos-embeddings": "^0.7.0",

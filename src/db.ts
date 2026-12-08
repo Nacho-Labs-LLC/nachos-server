@@ -8,7 +8,8 @@ export interface DbConfig {
 }
 
 export function createPool(config: DbConfig): pg.Pool {
-  return new Pool({ connectionString: config.connectionString, max: config.max ?? 10 });
+  return new Pool({ connectionString: config.connectionString, max: config.max ?? 10,
+    connectionTimeoutMillis: 5000, statement_timeout: 15000 });
 }
 
 /**
@@ -28,7 +29,7 @@ export interface Identity {
  * via SET LOCAL, so Postgres RLS policies see the right identity for every
  * statement `fn` issues. The pool connection MUST be the non-superuser,
  * non-table-owner `nachos_app` role — see schema/001_init.sql and README.md
- * for why (superusers/owners bypass RLS regardless of FORCE ROW LEVEL SECURITY).
+ * for why (superusers and BYPASSRLS roles bypass RLS; FORCE applies to owners).
  */
 export async function withIdentity<T>(
   pool: pg.Pool,

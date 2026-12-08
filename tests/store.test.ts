@@ -25,7 +25,7 @@ async function seedPrincipals(): Promise<void> {
   );
   await superuserPool.query(
     `INSERT INTO principals (id, name, team_id, token_hash) VALUES
-       ($1, 'nate-ts', $2, 'x'), ($3, 'adiutor-ts', $2, 'x'), ($4, 'rando-ts', $5, 'x')
+       ($1, 'nate-ts', $2, 'nate-ts-test-hash'), ($3, 'adiutor-ts', $2, 'adiutor-ts-test-hash'), ($4, 'rando-ts', $5, 'rando-ts-test-hash')
      ON CONFLICT DO NOTHING`,
     [NATE.principalId, NATE.teamId, ADIUTOR.principalId, RANDO.principalId, RANDO.teamId],
   );
@@ -64,7 +64,7 @@ test('Component 2: NachosStore end-to-end against real Postgres', async () => {
 
   // promotion: self-service, audited (Decision 3)
   await store.promote(NATE, 'ts-test-entry', 'team');
-  const adiutorView = await store.get(ADIUTOR, 'ts-test-entry');
+  const adiutorView = await store.getById(ADIUTOR, fetched!.id);
   assert.ok(adiutorView, 'same-team principal should see it after promotion to team visibility');
 
   const stillHiddenFromRando = await store.get(RANDO, 'ts-test-entry');

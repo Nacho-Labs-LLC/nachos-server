@@ -14,6 +14,8 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./schema/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - ./schema/002_token_hash_unique.sql:/docker-entrypoint-initdb.d/002_token_hash_unique.sql:ro
+      - ./schema/003_entry_namespace.sql:/docker-entrypoint-initdb.d/003_entry_namespace.sql:ro
       - ./deploy/init/002_create_app_role.sh:/docker-entrypoint-initdb.d/002_create_app_role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_OWNER_USER:-nachos_owner}"]
@@ -24,8 +26,7 @@ services:
     # reach it over the compose network only. Expose deliberately if you
     # need direct psql access from the host.
     # NOTE: docker-entrypoint-initdb.d scripts only run on a FRESH volume.
-    # Schema changes after first init need a real migration tool (not yet
-    # built -- v1 is a single 001_init.sql, see Known gaps in README.md).
+    # Existing volumes require explicit offline ordered migrations; see docs/namespace-v2.md.
 
   pgbouncer:
     image: edoburu/pgbouncer:latest
@@ -64,7 +65,7 @@ services:
       # recreates; only a fresh volume or image/model-version bump re-downloads.
       - model-cache:/root/.cache/nachos-embeddings
     ports:
-      - "${NACHOS_SERVER_HOST_PORT:-8420}:8420"
+      - "127.0.0.1:${NACHOS_SERVER_HOST_PORT:-8420}:8420"
 
   backup:
     image: postgres:16-alpine
