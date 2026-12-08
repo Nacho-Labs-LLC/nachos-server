@@ -29,7 +29,11 @@ services:
     # Existing volumes require explicit offline ordered migrations; see docs/namespace-v2.md.
 
   pgbouncer:
-    image: edoburu/pgbouncer:latest
+    build: ./deploy/pgbouncer
+    # Preserve pg's startup deadline through transaction pooling, never ignore it.
+    command: ["/bin/sh", "/opt/nachos/pgbouncer-start.sh"]
+    volumes:
+      - ./deploy/pgbouncer-start.sh:/opt/nachos/pgbouncer-start.sh:ro
     restart: unless-stopped
     depends_on:
       postgres:
@@ -56,14 +60,15 @@ services:
       # pooling is the point.
       DATABASE_URL: postgresql://${NACHOS_APP_USER:-nachos_app}:${NACHOS_APP_PASSWORD}@pgbouncer:6432/${POSTGRES_DB:-nachos}
       PORT: 8420
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
     volumes:
-      # nachos-embeddings caches the local model under ~/.cache/nachos-embeddings
-      # by default. Without a persistent volume, EVERY container recreate
-      # redownloads ~90MB and the first request after any redeploy/restart
-      # pays that latency (confirmed live: ~60s+ on a cold container during
-      # Component 5 verification). Named volume keeps the model warm across
-      # recreates; only a fresh volume or image/model-version bump re-downloads.
-      - model-cache:/root/.cache/nachos-embeddings
+      # New empty cache gets image UID65532 ownership from Docker volume copy-up.
+      # Preserve the old root-owned model-cache untouched for rollback.
+      - model-cache-nonroot:/var/cache/nachos-embeddings
     ports:
       - "127.0.0.1:${NACHOS_SERVER_HOST_PORT:-8420}:8420"
 
@@ -95,4 +100,5 @@ services:
 volumes:
   postgres-data:
   backups:
-  model-cache:
+  model-cache: # retained legacy rollback volume; never automatically removed
+  model-cache-nonroot:
