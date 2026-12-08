@@ -51,6 +51,11 @@ test('minimal runtime keeps backup separate and fresh cache ownership rollback-s
   const runtime = docker.split(' AS runtime')[1];
   assert.match(runtime, /NACHOS_EMBEDDINGS_CACHE=\/var\/cache\/nachos-embeddings/);
   assert.match(runtime, /COPY --from=production-dependencies --chown=65532:65532 \/runtime-cache\/ \/var\/cache\//);
+  assert.match(docker, /RUN mkdir -p \/runtime-app && cp -a dist node_modules package\.json schema \/runtime-app\//);
+  assert.match(docker, /chown -R 0:0 \/runtime-app/);
+  assert.match(docker, /chmod -R u=rwX,go=rX,a-s,a-t \/runtime-app/);
+  assert.match(runtime, /COPY --from=production-dependencies --chown=0:0 \/runtime-app\/ \/app\//);
+  assert.doesNotMatch(runtime, /COPY.*(?:\/app\/(?:node_modules|dist|package\.json)|^schema)/m);
   assert.doesNotMatch(runtime, /chmod|RUN chown|libacl|COPY.*\/usr\/lib/);
   assert.match(runtime, /CMD \["\/nodejs\/bin\/node", "--input-type=module"/);
   const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');

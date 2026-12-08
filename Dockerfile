@@ -12,6 +12,12 @@ RUN npm run build
 
 FROM build AS production-dependencies
 RUN npm prune --omit=dev
+# Assemble only shipped application files, then normalize untrusted checkout/npm
+# modes. X preserves executable scripts/binaries without making data executable.
+# This build-only tree is never an existing host home, cache or data volume.
+RUN mkdir -p /runtime-app && cp -a dist node_modules package.json schema /runtime-app/ \
+    && chown -R 0:0 /runtime-app \
+    && chmod -R u=rwX,go=rX,a-s,a-t /runtime-app
 # Seed the empty cache mountpoint; never rewrite an existing home/volume.
 RUN mkdir -p /runtime-cache/nachos-embeddings
 
@@ -21,10 +27,7 @@ FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba
 ENV NODE_ENV=production \
     HOME=/home/nonroot \
     NACHOS_EMBEDDINGS_CACHE=/var/cache/nachos-embeddings
-COPY --from=production-dependencies /app/node_modules /app/node_modules
-COPY --from=build /app/dist /app/dist
-COPY --from=build /app/package.json /app/package.json
-COPY schema /app/schema
+COPY --from=production-dependencies --chown=0:0 /runtime-app/ /app/
 WORKDIR /app
 COPY --from=production-dependencies --chown=65532:65532 /runtime-cache/ /var/cache/
 USER 65532:65532

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync, lstatSync, realpathSync, openSync, closeSync } from 'node:fs';
 import test from 'node:test';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
@@ -31,4 +31,45 @@ test('Node compression, cache write and immutable application ownership work as 
   assert.throws(() => writeFileSync('/app/forbidden', data), { code: /EACCES|EROFS/ });
   assert.ok(existsSync('/app/dist/index.js'));
   assert.ok(existsSync('/app/schema/003_entry_namespace.sql'));
+});
+
+// Run with the default writable rootfs, not --read-only. Opening r+ never
+// modifies bytes, but challenges overwrite access to EVERY existing file.
+// Mount this oracle outside /app so the probe is not part of the shipped tree.
+test('all shipped application/native entries are root-owned and nonroot immutable', () => {
+  assert.equal(process.getuid(), 65532);
+  let files = 0, directories = 0, links = 0, executables = 0;
+  function visit(path) {
+    const stat = lstatSync(path);
+    assert.equal(stat.uid, 0, path + ' owner');
+    assert.equal(stat.gid, 0, path + ' group');
+    if (stat.isSymbolicLink()) {
+      const target = realpathSync(path);
+      assert.ok(target.startsWith('/app/'), path + ' escapes app: ' + target);
+      links++;
+      return;
+    }
+    if (stat.isDirectory()) {
+      assert.equal(stat.mode & 0o7777, 0o755, path + ' directory mode');
+      directories++;
+      for (const name of readdirSync(path)) visit(path + '/' + name);
+    } else {
+      assert.ok(stat.isFile(), path + ' unexpected entry type');
+      let fd;
+      try {
+        fd = openSync(path, 'r+');
+        assert.fail(path + ' existing file is writable by UID65532');
+      } catch (error) {
+        assert.equal(error.code, 'EACCES', path + ' must deny via permissions, not read-only mount');
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+      assert.ok([0o644, 0o755].includes(stat.mode & 0o7777), path + ' file mode');
+      files++;
+      if (stat.mode & 0o111) executables++;
+    }
+  }
+  visit('/app');
+  assert.ok(files > 100 && directories > 10 && executables > 0);
+  console.log(JSON.stringify({ files, directories, links, executables, existingFileWriteDenial: 'EACCES' }));
 });

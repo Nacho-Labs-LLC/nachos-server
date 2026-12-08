@@ -27,7 +27,7 @@ def ready():
   time.sleep(1)
  raise RuntimeError('built app health deadline exceeded')
 try:
- remote(['docker','run','--rm','-v',a.host_root+'/tests/container-surface.test.mjs:/app/container-surface.test.mjs:ro',a.image,'--test','--test-reporter=tap','container-surface.test.mjs'])
+ remote(['docker','run','--rm','-v',a.host_root+'/tests/container-surface.test.mjs:/container-surface.test.mjs:ro',a.image,'--test','--test-reporter=tap','/container-surface.test.mjs'])
  start(db,['--tmpfs','/var/lib/postgresql/data:rw','-e','POSTGRES_USER=test_owner','-e','POSTGRES_DB=test_db','-e','POSTGRES_PASSWORD='+password,pgimage])
  for _ in range(60):
   r=subprocess.run(['ssh',a.host,shlex.join(['docker','exec',db,'pg_isready','-U','test_owner'])],capture_output=True)
